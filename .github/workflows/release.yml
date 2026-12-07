@@ -36,6 +36,15 @@ jobs:
     outputs:
       ldflags: ${{ steps.frontend.outputs.ldflags }}
     steps:
+      - name: Validate release branch
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          if [[ "$RELEASE_TYPE" == "prod" && "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "Production releases can only be built from main (got $GITHUB_REF)" >&2
+            exit 1
+          fi
+
       # Installers expect archive names that start with appleseum-v.
       - name: Validate release version
         run: |
