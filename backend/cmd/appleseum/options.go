@@ -111,7 +111,7 @@ func port(address string) string {
 
 func usage(output io.Writer) {
 	fmt.Fprintf(output, `%s v%s
-%s. Even apps delisted from the App Store – install them on iPhone/iPad over your local network, without a cable.
+%s. Even apps missing from the App Store and your "purchases" — install them on iPhone/iPad without a cable.
 
 Usage:
   %[4]s [options]
