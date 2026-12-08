@@ -19,7 +19,7 @@ import MessageContent from '../components/MessageContent.vue'
 import Modal from '../components/Modal.vue'
 import OneTimeDrmDialog from './OneTimeDrmDialog.vue'
 import SinfAnalyzerSection from './SinfAnalyzerSection.vue'
-import type { Tone } from './sinfFormat.ts'
+import { shouldRefreshCurrentAccountKeyForUnbind, type Tone } from './sinfFormat.ts'
 
 const props = defineProps<{
   id: string
@@ -40,6 +40,7 @@ const loadError = ref('')
 const showAcquireKey = ref(false)
 const showVersionModal = ref(false)
 const sinfOpen = ref(false)
+const refreshedCurrentKeyForId = ref('')
 
 const { code: actionErrorCode } = useErrorMessage()
 const { busy: actionBusy, run: runAction } = useAction(actionErrorCode)
@@ -85,6 +86,7 @@ watch(
   () => props.id,
   (id) => {
     activeId.value = id
+    refreshedCurrentKeyForId.value = ''
     showVersionModal.value = false
     void load(id)
   },
@@ -99,6 +101,7 @@ function selectVersion(id: string) {
   showVersionModal.value = false
   if (id === activeId.value) return
   activeId.value = id
+  refreshedCurrentKeyForId.value = ''
   void load(id)
 }
 
@@ -115,29 +118,38 @@ async function unbindPackage() {
   })
 }
 
+async function waitForCurrentAccountDrmRefresh(
+  id: string,
+  current: () => boolean,
+): Promise<ProfileSummary | null> {
+  try {
+    await api.post('/drm-keys/retry')
+  } catch (e) {
+    if (apiErrorCode(e) !== 'busy') throw e
+  }
+  const deadline = Date.now() + 120_000
+  let summary = await api.get<ProfileSummary>('/profile')
+  while (
+    current() &&
+    activeId.value === id &&
+    summary.drm.status === 'pending' &&
+    Date.now() < deadline
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    if (!current() || activeId.value !== id) return null
+    summary = await api.get<ProfileSummary>('/profile')
+  }
+  if (!current() || activeId.value !== id) return null
+  return summary
+}
+
 async function fetchCurrentAccountDrmKey() {
   if (!details.value || actionBusy.value || loading.value || props.serviceMode) return
   const id = details.value.id
   const current = latest.start()
   await runAction(async () => {
-    try {
-      await api.post('/drm-keys/retry')
-    } catch (e) {
-      if (apiErrorCode(e) !== 'busy') throw e
-    }
-    const deadline = Date.now() + 120_000
-    let summary = await api.get<ProfileSummary>('/profile')
-    while (
-      current() &&
-      activeId.value === id &&
-      summary.drm.status === 'pending' &&
-      Date.now() < deadline
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 400))
-      if (!current() || activeId.value !== id) return
-      summary = await api.get<ProfileSummary>('/profile')
-    }
-    if (!current() || activeId.value !== id) return
+    const summary = await waitForCurrentAccountDrmRefresh(id, current)
+    if (!summary) return
     if (summary.drm.status !== 'ready') {
       actionErrorCode.value = summary.drm.error || 'drm_unavailable'
       return
@@ -146,6 +158,33 @@ async function fetchCurrentAccountDrmKey() {
     if (!current() || activeId.value !== id) return
     details.value = updated
     emit('updated')
+  })
+}
+
+async function refreshCurrentAccountKeyForUnbind() {
+  if (!details.value || actionBusy.value || loading.value || props.serviceMode) return
+  const id = details.value.id
+  const current = latest.start()
+  await runAction(async () => {
+    const summary = await waitForCurrentAccountDrmRefresh(id, current)
+    if (!summary) return
+    refreshedCurrentKeyForId.value = id
+    if (summary.drm.status !== 'ready') {
+      actionErrorCode.value = summary.drm.error || 'drm_unavailable'
+      return
+    }
+    let updated = await api.get<PackageDetails>('/library/details/' + id + detailsQuery())
+    if (!current() || activeId.value !== id) return
+    if (updated.canManage && updated.fairPlay.canUnbind) {
+      updated = await api.post<PackageDetails>('/library/unbind/' + id + detailsQuery())
+      if (!current() || activeId.value !== id) return
+    }
+    details.value = updated
+    if (!updated.sinfs.length) sinfOpen.value = false
+    emit('updated')
+    if (!updated.fairPlay.canUnbind && updated.fairPlay.sinf !== 'absent') {
+      showAcquireKey.value = true
+    }
   })
 }
 
@@ -317,6 +356,15 @@ const canAcquireUnbindKey = computed(() =>
   Boolean(canManageUnbind.value && !details.value?.fairPlay.canUnbind && !props.serviceMode),
 )
 
+const canRefreshCurrentUnbindKey = computed(() =>
+  shouldRefreshCurrentAccountKeyForUnbind(
+    details.value,
+    Boolean(props.signedIn),
+    Boolean(props.serviceMode),
+    refreshedCurrentKeyForId.value,
+  ),
+)
+
 const canFetchBindKey = computed(() =>
   Boolean(
     isReadyPortable.value &&
@@ -464,8 +512,13 @@ const canAddBindKey = computed(() =>
               v-else-if="canAcquireUnbindKey"
               type="button"
               :disabled="actionBusy || loading"
-              @click="!loading && (showAcquireKey = true)"
+              @click="
+                canRefreshCurrentUnbindKey
+                  ? refreshCurrentAccountKeyForUnbind()
+                  : !loading && (showAcquireKey = true)
+              "
             >
+              <span v-if="actionBusy" class="spinner"></span>
               {{ t.detailsGetDrmKey }}
             </button>
             <button

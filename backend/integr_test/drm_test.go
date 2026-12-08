@@ -16,12 +16,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/hyperion-cs/appleseum/applekit"
+	"github.com/hyperion-cs/appleseum/applekit/ipa"
 	"howett.net/plist"
 
 	"appleseum/backend/internal/account"
@@ -32,16 +35,91 @@ import (
 
 type drmAppleSession struct {
 	fakeApple
+	backend *drmAppleBackend
+}
+
+func (s *drmAppleSession) PrepareDownload(ctx context.Context, id int64, versionId string) (applekit.Download, applekit.DownloadInfo, error) {
+	if s.backend == nil {
+		return s.fakeApple.PrepareDownload(ctx, id, versionId)
+	}
+	sinfRaw := s.backend.getDownloadSinf()
+	if len(sinfRaw) == 0 {
+		return s.fakeApple.PrepareDownload(ctx, id, versionId)
+	}
+	info := applekit.DownloadInfo{VersionId: versionId, Version: "1.2.3", Build: "1.0"}
+	return func(dlCtx context.Context, path string, progress func(applekit.DownloadProgress), opts applekit.DownloadOptions) (string, error) {
+		srcPath := path + ".src.ipa"
+		defer os.Remove(srcPath)
+		if err := os.WriteFile(srcPath, signedTestSinfIpaBytes(sinfRaw), 0o600); err != nil {
+			return "", err
+		}
+		var manifestBody []byte
+		if opts.PrepareSinfs != nil {
+			var prepErr error
+			manifestBody, prepErr = opts.PrepareSinfs(dlCtx, srcPath, []applekit.SinfEntry{{
+				Path: "Payload/Test.app/SC_Info/MainExec.sinf",
+				Raw:  sinfRaw,
+			}})
+			if prepErr != nil {
+				return "", prepErr
+			}
+		}
+		if len(manifestBody) > 0 {
+			if _, err := ipa.RepackIpa(dlCtx, srcPath, path, ipa.RepackOptions{
+				RemoveSinfs:      true,
+				PortableManifest: manifestBody,
+			}); err != nil {
+				return "", err
+			}
+		} else if err := os.Rename(srcPath, path); err != nil {
+			return "", err
+		}
+		progress(applekit.DownloadProgress{Received: 100, Total: 100, Stage: "downloading"})
+		return path, nil
+	}, info, nil
 }
 
 type drmAppleBackend struct {
-	fetches  atomic.Int32
-	limitErr atomic.Bool
-	sessions map[string]*drmAppleSession
+	fetches      atomic.Int32
+	limitErr     atomic.Bool
+	mu           sync.Mutex
+	customKeys   []applekit.FairPlayKey
+	downloadSinf []byte
+	sessions     map[string]*drmAppleSession
 }
 
 func newDrmAppleBackend() *drmAppleBackend {
 	return &drmAppleBackend{sessions: make(map[string]*drmAppleSession)}
+}
+
+func (b *drmAppleBackend) setKeys(keys []applekit.FairPlayKey) {
+	b.mu.Lock()
+	b.customKeys = slices.Clone(keys)
+	b.mu.Unlock()
+}
+
+func (b *drmAppleBackend) getKeys() []applekit.FairPlayKey {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.customKeys != nil {
+		return slices.Clone(b.customKeys)
+	}
+	return []applekit.FairPlayKey{
+		{KeyId: 5, ModelKey: testModelKey()},
+		{KeyId: 12, ModelKey: [16]byte{0x12, 0x34}},
+	}
+}
+
+func (b *drmAppleBackend) setDownloadSinf(raw []byte) {
+	b.mu.Lock()
+	b.downloadSinf = bytes.Clone(raw)
+	b.mu.Unlock()
+}
+
+func (b *drmAppleBackend) getDownloadSinf() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.downloadSinf)
 }
 
 func (b *drmAppleBackend) SignIn(_ context.Context, _ *applekit.Authenticator, login, _ string, code string) (account.Session, error) {
@@ -52,7 +130,7 @@ func (b *drmAppleBackend) SignIn(_ context.Context, _ *applekit.Authenticator, l
 	if _, err := strconvParseTestOwner(owner); err != nil {
 		owner = "100001"
 	}
-	s := &drmAppleSession{fakeApple: fakeApple{owner: owner}}
+	s := &drmAppleSession{fakeApple: fakeApple{owner: owner}, backend: b}
 	b.sessions[owner] = s
 	return s, nil
 }
@@ -75,7 +153,7 @@ func (b *drmAppleBackend) Open(_ *applekit.Authenticator, identity db.Identity, 
 	if s := b.sessions[identity.Owner]; s != nil {
 		return s, nil
 	}
-	s := &drmAppleSession{fakeApple: fakeApple{owner: identity.Owner}}
+	s := &drmAppleSession{fakeApple: fakeApple{owner: identity.Owner}, backend: b}
 	b.sessions[identity.Owner] = s
 	return s, nil
 }
@@ -92,10 +170,7 @@ func (b *drmAppleBackend) FetchFairPlayKeys(_ context.Context, _ *applekit.Authe
 	return applekit.FairPlayAccountKeys{
 		Dsid: dsid,
 		User: 0x12345678,
-		Keys: []applekit.FairPlayKey{
-			{KeyId: 5, ModelKey: testModelKey()},
-			{KeyId: 12, ModelKey: [16]byte{0x12, 0x34}},
-		},
+		Keys: b.getKeys(),
 	}, nil
 }
 
@@ -172,17 +247,25 @@ func TestDrmAutoEnrollmentPersistenceAndSkipReFetch(t *testing.T) {
 		t.Fatalf("unexpected DRM keyring list: %+v", list.Items)
 	}
 
-	// Logout + relogin must keep the keyring entry and skip FetchFairPlayKeys.
+	// Logout + explicit relogin keeps existing generations and merges any rotated generation.
 	h.request(t, "POST", "/api/logout", nil, 204, nil)
 	h.request(t, "GET", "/api/drm-keys", nil, 200, &list)
 	if len(list.Items) != 1 || list.Items[0].Current {
 		t.Fatalf("keyring entry did not survive logout in local mode: %+v", list.Items)
 	}
 
+	backend.setKeys([]applekit.FairPlayKey{{KeyId: 6, ModelKey: [16]byte{0x66}}})
 	h.login(t, "200001")
-	profile = waitDrmStatus(t, h, wire.DrmReady)
-	if backend.fetches.Load() != 1 {
-		t.Fatalf("expected relogin to reuse stored DRM key, fetches=%d", backend.fetches.Load())
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		h.request(t, "GET", "/api/profile", nil, 200, &profile)
+		if profile.Drm.Status == wire.DrmReady && slices.Contains(profile.Drm.KeyIds, 6) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if backend.fetches.Load() != 2 || !slices.Equal(profile.Drm.KeyIds, []int64{5, 6, 12}) {
+		t.Fatalf("expected relogin to refresh and merge rotated DRM key, fetches=%d keyIds=%v", backend.fetches.Load(), profile.Drm.KeyIds)
 	}
 }
 
@@ -531,20 +614,127 @@ func TestDrmUpgradeAutoFetchOnPublicUnlock(t *testing.T) {
 	}
 }
 
-func signedTestSinfIpa(t *testing.T, user, keyId uint32, modelKey [16]byte) []byte {
-	t.Helper()
+func TestDrmRetryRefreshesAndMergesRotatedGeneration(t *testing.T) {
+	key5 := testModelKey()
+	key6 := [16]byte{6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
+
+	backend := newDrmAppleBackend()
+	backend.setKeys([]applekit.FairPlayKey{{KeyId: 5, ModelKey: key5}})
+	h := launchDrmHarness(t, t.TempDir(), false, backend)
+	defer h.close()
+
+	h.login(t, "900001")
+	waitDrmStatus(t, h, wire.DrmReady)
+
+	pkg5Id := doImport(t, h.client, importRequest(t, h.http.URL, h.csrf, "gen5.ipa", signedTestSinfIpa(t, 0x12345678, 5, key5)), 201)
+	pkg6Id := doImport(t, h.client, importRequest(t, h.http.URL, h.csrf, "gen6.ipa", signedTestSinfIpa(t, 0x12345678, 6, key6)), 201)
+
+	var details5, details6 wire.PackageDetails
+	h.request(t, "GET", "/api/library/details/"+pkg5Id, nil, 200, &details5)
+	h.request(t, "GET", "/api/library/details/"+pkg6Id, nil, 200, &details6)
+	if !details5.FairPlay.CanUnbind {
+		t.Fatalf("expected gen5 package to be unbindable initially: %+v", details5.FairPlay)
+	}
+	if details6.FairPlay.CanUnbind || len(details6.Sinfs) != 1 || !details6.Sinfs[0].UserCurrent || details6.Sinfs[0].KeyMatched {
+		t.Fatalf("expected gen6 package to need key generation refresh: %+v %+v", details6.FairPlay, details6.Sinfs)
+	}
+
+	// Rotate generation on Apple side to 6 only, then trigger explicit retry.
+	backend.setKeys([]applekit.FairPlayKey{{KeyId: 6, ModelKey: key6}})
+	h.request(t, "POST", "/api/drm-keys/retry", nil, 202, nil)
+
+	var profile wire.ProfileSummary
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		h.request(t, "GET", "/api/profile", nil, 200, &profile)
+		if profile.Drm.Status == wire.DrmReady && slices.Contains(profile.Drm.KeyIds, 6) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if backend.fetches.Load() != 2 || !slices.Equal(profile.Drm.KeyIds, []int64{5, 6}) {
+		t.Fatalf("expected retry to merge rotated generation [5,6], fetches=%d drm=%+v", backend.fetches.Load(), profile.Drm)
+	}
+
+	h.request(t, "GET", "/api/library/details/"+pkg5Id, nil, 200, &details5)
+	h.request(t, "GET", "/api/library/details/"+pkg6Id, nil, 200, &details6)
+	if !details5.FairPlay.CanUnbind || !details6.FairPlay.CanUnbind {
+		t.Fatalf("expected both gen5 and gen6 packages to be unbindable after merge: gen5=%v gen6=%v", details5.FairPlay.CanUnbind, details6.FairPlay.CanUnbind)
+	}
+
+	var unbound wire.PackageDetails
+	h.request(t, "POST", "/api/library/unbind/"+pkg6Id, nil, 200, &unbound)
+	if unbound.FairPlay.Sinf != wire.SinfAbsent || unbound.FairPlay.PortableManifest != wire.PortableValid {
+		t.Fatalf("expected gen6 unbind to succeed cleanly: %+v", unbound.FairPlay)
+	}
+
+	// Failed subsequent retry must preserve existing ready keyring entry [5, 6].
+	backend.limitErr.Store(true)
+	h.request(t, "POST", "/api/drm-keys/retry", nil, 202, nil)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if backend.fetches.Load() >= 3 {
+			h.request(t, "GET", "/api/profile", nil, 200, &profile)
+			if profile.Drm.Status == wire.DrmReady {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if profile.Drm.Status != wire.DrmReady || !slices.Equal(profile.Drm.KeyIds, []int64{5, 6}) {
+		t.Fatalf("failed retry corrupted ready keyring entry: %+v", profile.Drm)
+	}
+}
+
+func TestDrmDownloadAutoRefreshesRotatedGeneration(t *testing.T) {
+	key5 := testModelKey()
+	key6 := [16]byte{6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
+
+	backend := newDrmAppleBackend()
+	backend.setKeys([]applekit.FairPlayKey{{KeyId: 5, ModelKey: key5}})
+	h := launchDrmHarness(t, t.TempDir(), false, backend)
+	defer h.close()
+
+	h.login(t, "910001")
+	waitDrmStatus(t, h, wire.DrmReady)
+	h.refresh(t)
+
+	// Rotate generation on Apple side to 6 and deliver an IPA signed with keyId=6.
+	backend.setKeys([]applekit.FairPlayKey{{KeyId: 6, ModelKey: key6}})
+	backend.setDownloadSinf(validEncryptedSinf(0x12345678, 6, key6))
+
+	h.request(t, "POST", "/api/downloads", wire.DownloadRequest{Selection: wire.Selection{Ids: []string{"1"}}}, 202, nil)
+	h.waitDone(t, 1)
+
+	if backend.fetches.Load() != 2 {
+		t.Fatalf("expected download with rotated keyId to trigger 2nd fetch, got %d", backend.fetches.Load())
+	}
+	var keys wire.DrmKeyList
+	h.request(t, "GET", "/api/drm-keys", nil, 200, &keys)
+	if len(keys.Items) != 1 || !slices.Equal(keys.Items[0].KeyIds, []int64{5, 6}) {
+		t.Fatalf("expected downloaded rotated generation merged into keyring: %+v", keys.Items)
+	}
+
+	var page wire.LibraryPage
+	h.request(t, "GET", "/api/library", nil, 200, &page)
+	if len(page.Items) != 1 {
+		t.Fatalf("expected 1 downloaded item, got %d", len(page.Items))
+	}
+	var details wire.PackageDetails
+	h.request(t, "GET", "/api/library/details/"+page.Items[0].Id, nil, 200, &details)
+	if details.FairPlay.Sinf != wire.SinfAbsent || details.FairPlay.PortableManifest != wire.PortableValid || details.FairPlay.Privacy != wire.FilePrivacyClean {
+		t.Fatalf("expected downloaded IPA to be auto-unbound into portable clean state: %+v", details.FairPlay)
+	}
+}
+
+func signedTestSinfIpaBytes(sinfRaw []byte) []byte {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	writeEntry := func(path string, body []byte) {
-		w, err := zw.Create(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write(body); err != nil {
-			t.Fatal(err)
-		}
+		w, _ := zw.Create(path)
+		_, _ = w.Write(body)
 	}
-	infoBytes, err := plist.Marshal(map[string]string{
+	infoBytes, _ := plist.Marshal(map[string]string{
 		"CFBundleIdentifier":         "com.example.drmcheck",
 		"CFBundleVersion":            "1",
 		"CFBundleShortVersionString": "1.0",
@@ -552,16 +742,16 @@ func signedTestSinfIpa(t *testing.T, user, keyId uint32, modelKey [16]byte) []by
 		"CFBundleExecutable":         "MainExec",
 		"CFBundleDisplayName":        "DRM Check",
 	}, plist.BinaryFormat)
-	if err != nil {
-		t.Fatal(err)
-	}
 	writeEntry("Payload/Test.app/Info.plist", infoBytes)
 	writeEntry("Payload/Test.app/MainExec", adHocEncryptedMacho("com.example.drmcheck"))
-	writeEntry("Payload/Test.app/SC_Info/MainExec.sinf", validEncryptedSinf(user, keyId, modelKey))
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
+	writeEntry("Payload/Test.app/SC_Info/MainExec.sinf", sinfRaw)
+	_ = zw.Close()
 	return buf.Bytes()
+}
+
+func signedTestSinfIpa(t *testing.T, user, keyId uint32, modelKey [16]byte) []byte {
+	t.Helper()
+	return signedTestSinfIpaBytes(validEncryptedSinf(user, keyId, modelKey))
 }
 
 func signedTestSinfPreEncryptMismatchIpa(user, keyId uint32, modelKey [16]byte) []byte {

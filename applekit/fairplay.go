@@ -228,6 +228,15 @@ func SelectSynthesizeKey(keys []FairPlayKey) (FairPlayKey, bool) {
 	return best, found
 }
 
+// SinfSelector extracts the 32-bit FairPlay user selector and key generation from rawSinf.
+func SinfSelector(rawSinf []byte) (user, keyId uint32, err error) {
+	sinf, err := fairplay.ParseSinf(rawSinf)
+	if err != nil {
+		return 0, 0, err
+	}
+	return binary.BigEndian.Uint32(sinf.Field("user")), binary.BigEndian.Uint32(sinf.Field("key ")), nil
+}
+
 // SinfRecipe holds the account-neutral FairPlay ingredients required to synthesize a SINF record.
 type SinfRecipe = fairplay.SinfRecipe
 

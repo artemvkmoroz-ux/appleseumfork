@@ -64,13 +64,15 @@ func (w *Workspace) WaitDrm(ctx context.Context) error {
 	}
 }
 
-func (w *Workspace) startDrmFetch(owner, label string) bool {
+func (w *Workspace) startDrmFetch(owner, label string, force bool) bool {
 	fetcher, ok := w.r.cfg.Apple.(account.FairPlayFetcher)
 	if !ok {
 		return false
 	}
-	if ready, err := w.r.db.HasReadyDrmKey(w.ctx, w.Id, owner); err == nil && ready {
-		return false
+	if !force {
+		if ready, err := w.r.db.HasReadyDrmKey(w.ctx, w.Id, owner); err == nil && ready {
+			return false
+		}
 	}
 	w.mu.Lock()
 	if w.identity == nil || w.identity.Owner != owner || w.accountCtx.Err() != nil || w.drm.running {
@@ -100,9 +102,11 @@ func (w *Workspace) startDrmFetch(owner, label string) bool {
 			w.mu.Unlock()
 		}()
 
-		ready, err := w.r.db.HasReadyDrmKey(epoch, w.Id, owner)
-		if err == nil && ready {
-			return
+		if !force {
+			ready, err := w.r.db.HasReadyDrmKey(epoch, w.Id, owner)
+			if err == nil && ready {
+				return
+			}
 		}
 		if err := w.r.db.MarkDrmKeyStatus(epoch, w.Id, owner, label, wire.DrmPending, ""); err != nil && epoch.Err() == nil {
 			w.r.cfg.Report("drm_status", err)
@@ -127,7 +131,7 @@ func (w *Workspace) startDrmFetch(owner, label string) bool {
 		defer w.apple.Unlock()
 
 		var fetched applekit.FairPlayAccountKeys
-		err = w.callWithAuth(ctx, func(auth *applekit.Authenticator, s account.Session) error {
+		err := w.callWithAuth(ctx, func(auth *applekit.Authenticator, s account.Session) error {
 			var fetchErr error
 			fetched, fetchErr = fetcher.FetchFairPlayKeys(ctx, auth, s, drmMachineName)
 			return fetchErr
@@ -174,7 +178,7 @@ func (w *Workspace) maybeStartAutoDrmFetch(ctx context.Context, owner, label str
 		w.mu.Unlock()
 		return
 	}
-	w.startDrmFetch(owner, label)
+	w.startDrmFetch(owner, label, false)
 }
 
 func (w *Workspace) saveDrmKeySecret(ctx context.Context, sessionKey []byte, owner, label string, source wire.DrmKeySource, base account.DrmKeySecret) (wire.DrmKeySummary, error) {
@@ -305,7 +309,7 @@ func (w *Workspace) DrmStatus(ctx context.Context, owner string) (wire.DrmAccoun
 	out.UserHex = account.DrmUserHex(rec.UserId)
 	out.KeyIds = account.DrmKeyIdsInt64(rec.KeyIds)
 	out.UpdatedAt = rec.UpdatedAt
-	if pending && out.Status != wire.DrmReady {
+	if pending {
 		out.Status = wire.DrmPending
 		out.Error = ""
 	}
@@ -321,23 +325,62 @@ func (w *Workspace) RetryDrmKey(ctx context.Context) error {
 	if !w.Unlocked() {
 		return fault.SessionKeyRequired
 	}
-	ready, err := w.r.db.HasReadyDrmKey(ctx, w.Id, identity.Owner)
-	if err != nil {
-		return err
-	}
-	if ready {
-		return nil
-	}
 	w.mu.Lock()
 	running := w.drm.running
 	w.mu.Unlock()
 	if running {
 		return fault.Busy
 	}
-	if !w.startDrmFetch(identity.Owner, cmp.Or(identity.Account.Email, identity.Account.Name)) {
+	if !w.startDrmFetch(identity.Owner, cmp.Or(identity.Account.Email, identity.Account.Name), true) {
 		return fault.DrmUnavailable
 	}
 	return nil
+}
+
+func (w *Workspace) refreshDownloadDrmKeys(ctx context.Context, owner string, missingKeyId uint32) (account.DrmKeySecret, bool) {
+	if w.WaitDrm(ctx) != nil {
+		return account.DrmKeySecret{}, false
+	}
+	loadSecret := func() (account.DrmKeySecret, bool) {
+		rec, err := w.r.db.GetDrmKey(ctx, w.Id, owner)
+		if err != nil || rec.Status != wire.DrmReady || len(rec.Secrets) == 0 {
+			return account.DrmKeySecret{}, false
+		}
+		sessionKey := w.sessionKey()
+		defer clear(sessionKey)
+		if len(sessionKey) != account.KeySize {
+			return account.DrmKeySecret{}, false
+		}
+		secret, err := account.OpenDrmKey(sessionKey, w.Id, owner, rec.Secrets)
+		if err != nil {
+			return account.DrmKeySecret{}, false
+		}
+		for _, k := range secret.Keys {
+			if k.KeyId == missingKeyId {
+				return secret, true
+			}
+		}
+		secret.Clear()
+		return account.DrmKeySecret{}, false
+	}
+	if secret, ok := loadSecret(); ok {
+		return secret, true
+	}
+	w.mu.Lock()
+	var label string
+	valid := w.identity != nil && w.identity.Owner == owner && w.accountCtx.Err() == nil
+	if valid {
+		label = cmp.Or(w.identity.Account.Email, w.identity.Account.Name)
+	}
+	w.mu.Unlock()
+	if !valid {
+		return account.DrmKeySecret{}, false
+	}
+	w.startDrmFetch(owner, label, true)
+	if w.WaitDrm(ctx) != nil {
+		return account.DrmKeySecret{}, false
+	}
+	return loadSecret()
 }
 
 // ListDrmKeys returns metadata summaries of all ready DRM keys stored in the session's keyring.

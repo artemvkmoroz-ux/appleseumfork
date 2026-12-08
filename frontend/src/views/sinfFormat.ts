@@ -1,8 +1,35 @@
-import type { FairPlayVerifyStatus, SinfDetails, SinfRightField } from '../api/types.ts'
+import type {
+  FairPlayVerifyStatus,
+  PackageDetails,
+  SinfDetails,
+  SinfRightField,
+} from '../api/types.ts'
 import { date } from '../i18n/format.ts'
 import { t } from '../i18n/index.ts'
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'muted'
+
+export function shouldRefreshCurrentAccountKeyForUnbind(
+  details: PackageDetails | null,
+  signedIn: boolean,
+  serviceMode: boolean,
+  refreshedId: string,
+): boolean {
+  if (!details || !signedIn || serviceMode || refreshedId === details.id) return false
+  if (
+    !details.canManage ||
+    !details.fairPlay.encrypted ||
+    details.fairPlay.sinf === 'absent' ||
+    details.fairPlay.canUnbind
+  ) {
+    return false
+  }
+  return (
+    details.sinfs.length > 0 &&
+    details.sinfs.every((s) => s.userCurrent) &&
+    details.sinfs.some((s) => !s.keyMatched)
+  )
+}
 
 export interface FormattedRighRow {
   tag: string
