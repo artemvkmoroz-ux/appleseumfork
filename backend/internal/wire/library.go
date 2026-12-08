@@ -124,15 +124,22 @@ type SinfDetails struct {
 }
 
 type CodeSignDetails struct {
-	Status                 CodeSignStatus    `json:"status"`
-	Integrity              CodeSignIntegrity `json:"integrity"`
-	Signer                 string            `json:"signer"`
-	Issuer                 string            `json:"issuer"`
-	TeamId                 string            `json:"teamId"`
-	Identifier             string            `json:"identifier"`
-	HasCodeResources       bool              `json:"hasCodeResources"`
-	HasProvisioningProfile bool              `json:"hasProvisioningProfile"`
-	HasPreEncryptHashes    bool              `json:"hasPreEncryptHashes"`
+	Status                 CodeSignStatus          `json:"status"`
+	Integrity              CodeSignIntegrity       `json:"integrity"`
+	Signature              PreflightSignature      `json:"signature"`
+	Signer                 string                  `json:"signer"`
+	Issuer                 string                  `json:"issuer"`
+	TeamId                 string                  `json:"teamId"`
+	Identifier             string                  `json:"identifier"`
+	HasCodeResources       bool                    `json:"hasCodeResources"`
+	HasProvisioningProfile bool                    `json:"hasProvisioningProfile"`
+	ProfileType            ProvisioningProfileType `json:"profileType"`
+	ProfileDeviceCount     int                     `json:"profileDeviceCount"`
+	ProfileExpiresAt       string                  `json:"profileExpiresAt"`
+	ProfileExpired         bool                    `json:"profileExpired"`
+	CertExpiresAt          string                  `json:"certExpiresAt"`
+	CertExpired            bool                    `json:"certExpired"`
+	HasPreEncryptHashes    bool                    `json:"hasPreEncryptHashes"`
 }
 
 type FairPlayStatus struct {

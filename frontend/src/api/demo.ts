@@ -786,6 +786,11 @@ export function createDemo(now: () => number = Date.now) {
               signature: 'ok',
               codeSignStatus: 'apple_app_store',
               codeSignIntegrity: 'valid',
+              hasProvisioningProfile: false,
+              profileType: '',
+              profileDeviceCount: 0,
+              profileExpired: false,
+              certExpired: false,
             }
           }),
           keys: drmKeys.map((item) => ({
@@ -1135,12 +1140,19 @@ export function createDemo(now: () => number = Date.now) {
         codeSign: {
           status: 'apple_app_store',
           integrity: 'valid',
+          signature: 'ok',
           signer: 'Apple iPhone OS Application Signing',
           issuer: 'Apple iPhone Certification Authority',
           teamId: 'TEAM123456',
           identifier: 'com.example.demo',
           hasCodeResources: true,
           hasProvisioningProfile: false,
+          profileType: '',
+          profileDeviceCount: 0,
+          profileExpiresAt: '',
+          profileExpired: false,
+          certExpiresAt: '',
+          certExpired: false,
           hasPreEncryptHashes: true,
         },
         fairPlay: isUnbound

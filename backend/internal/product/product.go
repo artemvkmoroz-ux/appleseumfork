@@ -12,7 +12,7 @@ const (
 
 // Release builds override Version and Commit with -ldflags -X.
 var (
-	Version = "1.0.0"
+	Version = "0.0.0"
 	Commit  = ""
 )
 

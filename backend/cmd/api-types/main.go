@@ -165,6 +165,7 @@ func main() {
 		{reflect.TypeFor[wire.FilePrivacy](), union(wire.FilePrivacies)},
 		{reflect.TypeFor[wire.PreflightFairPlay](), union(wire.PreflightFairPlays)},
 		{reflect.TypeFor[wire.PreflightSignature](), union(wire.PreflightSignatures)},
+		{reflect.TypeFor[wire.ProvisioningProfileType](), union(wire.ProvisioningProfileTypes)},
 		{reflect.TypeFor[wire.ExportMode](), union(wire.ExportModes)},
 		{reflect.TypeFor[wire.PackageSource](), union(wire.PackageSources)},
 		{reflect.TypeFor[wire.StoreTokenSource](), union(wire.StoreTokenSources)},

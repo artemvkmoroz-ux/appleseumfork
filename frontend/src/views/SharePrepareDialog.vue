@@ -12,6 +12,7 @@ import type {
 } from '../api/types.ts'
 import { useAlive } from '../composables/lifetime.ts'
 import { unbindPackages } from '../composables/unbind.ts'
+import { shareSignatureReason, shareSignatureTone } from '../composables/useCodeSignFormat.ts'
 import {
   buildShareTargets,
   defaultShareTargetValue,
@@ -90,37 +91,16 @@ const hasTargetSelector = computed(
   () => portableItems.value.length > 0 || boundItems.value.length > 0,
 )
 const portableNeedsKey = computed(() => portableItems.value.length > 0 && !selectedKey.value)
-const unbindableForeignItems = computed(() =>
-  boundItems.value.filter(
-    (item) =>
-      !(targetUserHex.value !== '' && item.sinfUserHex.toLowerCase() === targetUserHex.value) &&
-      item.canUnbind &&
-      item.canManage,
-  ),
-)
-
-function signatureReason(item: SharePreflightItem) {
-  switch (item.codeSignStatus) {
-    case 'unsigned':
-      return t.value.shareSigReasonUnsigned
-    case 'self_signed':
-      return t.value.shareSigReasonSelfSigned
-    case 'invalid':
-      return t.value.shareSigReasonInvalid
-    case 'apple_developer':
-      return t.value.shareSigReasonDeveloper
-  }
-  switch (item.codeSignIntegrity) {
-    case 'executable_mismatch':
-      return t.value.shareSigReasonIntegrityExec
-    case 'metadata_mismatch':
-      return t.value.shareSigReasonIntegrityMeta
-    case 'mismatch':
-      return t.value.shareSigReasonIntegrityBoth
-    default:
-      return t.value.shareSigReasonOther
-  }
+function isForeignBound(item: SharePreflightItem): boolean {
+  return (
+    item.fairPlay === 'bound' &&
+    !(targetUserHex.value !== '' && item.sinfUserHex.toLowerCase() === targetUserHex.value)
+  )
 }
+
+const unbindableForeignItems = computed(() =>
+  boundItems.value.filter((item) => isForeignBound(item) && item.canUnbind && item.canManage),
+)
 
 const readyCount = computed(
   () =>
@@ -128,12 +108,15 @@ const readyCount = computed(
       if (item.signature !== 'ok') return false
       if (item.fairPlay === 'open') return true
       if (item.fairPlay === 'portable') return !portableNeedsKey.value
-      return (
-        item.fairPlay === 'bound' &&
-        targetUserHex.value !== '' &&
-        item.sinfUserHex.toLowerCase() === targetUserHex.value
-      )
+      return item.fairPlay === 'bound' && !isForeignBound(item)
     }).length,
+)
+
+const hasInstallBlockers = computed(() =>
+  preflight.value.items.some(
+    (item) =>
+      item.signature === 'invalid' || item.fairPlay === 'missing_license' || isForeignBound(item),
+  ),
 )
 
 const issueRows = computed<IssueRow[]>(() => {
@@ -142,16 +125,13 @@ const issueRows = computed<IssueRow[]>(() => {
     const reasons: string[] = []
     let tone: 'danger' | 'warning' = 'warning'
     if (item.signature !== 'ok') {
-      reasons.push(signatureReason(item))
-      tone = 'danger'
+      reasons.push(shareSignatureReason(item, t.value))
+      tone = shareSignatureTone(item)
     }
     if (item.fairPlay === 'missing_license') {
       reasons.push(t.value.shareIssueMissingLicense)
       tone = 'danger'
-    } else if (
-      item.fairPlay === 'bound' &&
-      !(targetUserHex.value !== '' && item.sinfUserHex.toLowerCase() === targetUserHex.value)
-    ) {
+    } else if (isForeignBound(item)) {
       const account = item.accountHint || (item.sinfUserHex ? '0x' + item.sinfUserHex : '')
       if (item.canUnbind && item.canManage) {
         reasons.push(t.value.shareIssueForeignCanUnbind(account))
@@ -291,7 +271,11 @@ function confirmShare() {
         v-if="issueRows.length > 0"
         class="prepare-issues-block"
         table-class="prepare-table"
-        :heading="t.shareIssuesHeading(issueRows.length)"
+        :heading="
+          hasInstallBlockers
+            ? t.shareIssuesHeading(issueRows.length)
+            : t.shareWarningsHeading(issueRows.length)
+        "
         :rows="issueRows"
         :unbind-label="
           unbindableForeignItems.length > 0

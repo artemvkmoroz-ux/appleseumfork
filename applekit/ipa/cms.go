@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hyperion-cs/appleseum/applekit/internal/httpx"
 	"github.com/hyperion-cs/appleseum/applekit/internal/plistutil"
 )
 
@@ -51,6 +50,7 @@ var (
 
 type cmsResult struct {
 	leaf          *x509.Certificate
+	leafNotAfter  time.Time
 	signer        string
 	issuer        string
 	appleTrusted  bool
@@ -59,28 +59,10 @@ type cmsResult struct {
 
 func verifyCmsSignature(cmsBytes, primaryCd, altCd []byte, customRoots *x509.CertPool) (cmsResult, error) {
 	var out cmsResult
-	ci, rest, err := readBerElement(cmsBytes, 0)
-	if err != nil || len(rest) != 0 || ci.class != asn1.ClassUniversal || !ci.constructed || ci.tag != asn1.TagSequence {
-		return out, errors.New("ipa: invalid CMS ContentInfo")
-	}
-	ctElem, ciBody, err := readBerElement(ci.content, 0)
+	cursor, err := unwrapCmsSignedData(cmsBytes)
 	if err != nil {
 		return out, err
 	}
-	var contentType asn1.ObjectIdentifier
-	if _, err := asn1.Unmarshal(ctElem.full, &contentType); err != nil || !contentType.Equal(oidSignedData) {
-		return out, errors.New("ipa: CMS ContentInfo is not SignedData")
-	}
-	sdWrap, ciRest, err := readBerElement(ciBody, 0)
-	if err != nil || len(ciRest) != 0 || sdWrap.class != asn1.ClassContextSpecific || sdWrap.tag != 0 || !sdWrap.constructed {
-		return out, errors.New("ipa: missing SignedData payload")
-	}
-	sdElem, wrapRest, err := readBerElement(sdWrap.content, 0)
-	if err != nil || len(wrapRest) != 0 || sdElem.class != asn1.ClassUniversal || !sdElem.constructed || sdElem.tag != asn1.TagSequence {
-		return out, errors.New("ipa: invalid SignedData sequence")
-	}
-
-	cursor := sdElem.content
 	// version, digestAlgorithms, encapContentInfo
 	for range 3 {
 		if _, cursor, err = readBerElement(cursor, 0); err != nil {
@@ -113,12 +95,11 @@ func verifyCmsSignature(cmsBytes, primaryCd, altCd []byte, customRoots *x509.Cer
 
 	roots := customRoots
 	if roots == nil {
-		roots, err = httpx.AppleRootPool()
+		roots, err = appleCodeSignRoots()
 		if err != nil {
 			return out, err
 		}
 	}
-	intermediates := x509.NewCertPool()
 	var fallback *cmsResult
 	var lastErr error
 	for rest := signerInfosRaw; len(rest) > 0; {
@@ -128,7 +109,7 @@ func verifyCmsSignature(cmsBytes, primaryCd, altCd []byte, customRoots *x509.Cer
 			lastErr = errors.New("ipa: invalid SignerInfo")
 			break
 		}
-		info, verifyErr := verifyOneSigner(siElem.content, certs, primaryCd, altCd, roots, intermediates)
+		info, verifyErr := verifyOneSigner(siElem.content, certs, primaryCd, altCd, roots)
 		if verifyErr != nil {
 			lastErr = verifyErr
 			continue
@@ -150,7 +131,7 @@ func verifyCmsSignature(cmsBytes, primaryCd, altCd []byte, customRoots *x509.Cer
 	return out, errors.New("ipa: invalid SignerInfo")
 }
 
-func verifyOneSigner(raw []byte, certs []*x509.Certificate, primaryCd, altCd []byte, roots, intermediates *x509.CertPool) (cmsResult, error) {
+func verifyOneSigner(raw []byte, certs []*x509.Certificate, primaryCd, altCd []byte, roots *x509.CertPool) (cmsResult, error) {
 	var out cmsResult
 	parsedSigner, err := parseSignerInfo(raw)
 	if err != nil {
@@ -161,6 +142,7 @@ func verifyOneSigner(raw []byte, certs []*x509.Certificate, primaryCd, altCd []b
 		return out, err
 	}
 	out.leaf = leaf
+	out.leafNotAfter = leaf.NotAfter
 	out.signer = certDisplayName(leaf.Subject)
 	out.issuer = certDisplayName(leaf.Issuer)
 
@@ -321,9 +303,110 @@ func parseBerCertificates(raw []byte) ([]*x509.Certificate, error) {
 		if err != nil {
 			return nil, err
 		}
+		filterAppleMarkerCriticalOids(cert)
 		certs = append(certs, cert)
 	}
 	return certs, nil
+}
+
+func isAppleCertMarkerOid(oid asn1.ObjectIdentifier) bool {
+	return len(oid) > 6 && oid[0] == 1 && oid[1] == 2 && oid[2] == 840 && oid[3] == 113_635 && oid[4] == 100 && oid[5] == 6
+}
+
+func filterAppleMarkerCriticalOids(cert *x509.Certificate) {
+	if cert == nil || len(cert.UnhandledCriticalExtensions) == 0 {
+		return
+	}
+	kept := cert.UnhandledCriticalExtensions[:0]
+	for _, oid := range cert.UnhandledCriticalExtensions {
+		if !isAppleCertMarkerOid(oid) {
+			kept = append(kept, oid)
+		}
+	}
+	cert.UnhandledCriticalExtensions = kept
+}
+
+func unwrapCmsSignedData(cmsBytes []byte) ([]byte, error) {
+	ci, rest, err := readBerElement(cmsBytes, 0)
+	if err != nil || len(rest) != 0 || ci.class != asn1.ClassUniversal || !ci.constructed || ci.tag != asn1.TagSequence {
+		return nil, errors.New("ipa: invalid CMS ContentInfo")
+	}
+	ctElem, ciBody, err := readBerElement(ci.content, 0)
+	if err != nil {
+		return nil, err
+	}
+	var contentType asn1.ObjectIdentifier
+	if _, err := asn1.Unmarshal(ctElem.full, &contentType); err != nil || !contentType.Equal(oidSignedData) {
+		return nil, errors.New("ipa: CMS ContentInfo is not SignedData")
+	}
+	sdWrap, ciRest, err := readBerElement(ciBody, 0)
+	if err != nil || len(ciRest) != 0 || sdWrap.class != asn1.ClassContextSpecific || sdWrap.tag != 0 || !sdWrap.constructed {
+		return nil, errors.New("ipa: missing SignedData payload")
+	}
+	sdElem, wrapRest, err := readBerElement(sdWrap.content, 0)
+	if err != nil || len(wrapRest) != 0 || sdElem.class != asn1.ClassUniversal || !sdElem.constructed || sdElem.tag != asn1.TagSequence {
+		return nil, errors.New("ipa: invalid SignedData sequence")
+	}
+	return sdElem.content, nil
+}
+
+func extractCmsEncapContent(cmsBytes []byte) ([]byte, error) {
+	cursor, err := unwrapCmsSignedData(cmsBytes)
+	if err != nil {
+		return nil, err
+	}
+	// version, digestAlgorithms
+	for range 2 {
+		if _, cursor, err = readBerElement(cursor, 0); err != nil {
+			return nil, errors.New("ipa: truncated SignedData header")
+		}
+	}
+	encapElem, _, err := readBerElement(cursor, 0)
+	if err != nil || encapElem.class != asn1.ClassUniversal || !encapElem.constructed || encapElem.tag != asn1.TagSequence {
+		return nil, errors.New("ipa: missing encapContentInfo")
+	}
+	// skip eContentType OID
+	_, encapRest, err := readBerElement(encapElem.content, 0)
+	if err != nil || len(encapRest) == 0 {
+		return nil, errors.New("ipa: missing encapsulated content")
+	}
+	ecWrap, _, err := readBerElement(encapRest, 0)
+	if err != nil || ecWrap.class != asn1.ClassContextSpecific || ecWrap.tag != 0 || !ecWrap.constructed {
+		return nil, errors.New("ipa: invalid encapsulated content wrapper")
+	}
+	ecElem, _, err := readBerElement(ecWrap.content, 0)
+	if err != nil || ecElem.class != asn1.ClassUniversal || ecElem.tag != asn1.TagOctetString {
+		return nil, errors.New("ipa: encapsulated content is not OCTET STRING")
+	}
+	var out bytes.Buffer
+	if err := collectOctetString(ecElem, &out, 0); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func collectOctetString(elem berElement, out *bytes.Buffer, depth int) error {
+	if depth > maxBerDepth {
+		return errors.New("ipa: CMS OCTET STRING nesting too deep")
+	}
+	if elem.class != asn1.ClassUniversal || elem.tag != asn1.TagOctetString {
+		return errors.New("ipa: unexpected non-OCTET STRING chunk")
+	}
+	if !elem.constructed {
+		out.Write(elem.content)
+		return nil
+	}
+	for cursor := elem.content; len(cursor) > 0; {
+		child, next, err := readBerElement(cursor, 0)
+		if err != nil {
+			return err
+		}
+		cursor = next
+		if err := collectOctetString(child, out, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type cmsAttribute struct {

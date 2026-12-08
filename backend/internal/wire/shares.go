@@ -25,17 +25,22 @@ func (r ShareRequest) Selection() Selection {
 }
 
 type SharePreflightItem struct {
-	Id                string             `json:"id"`
-	Name              string             `json:"name"`
-	Icon              string             `json:"icon"`
-	CanManage         bool               `json:"canManage"`
-	FairPlay          PreflightFairPlay  `json:"fairPlay"`
-	SinfUserHex       string             `json:"sinfUserHex"`
-	AccountHint       string             `json:"accountHint"`
-	CanUnbind         bool               `json:"canUnbind"`
-	Signature         PreflightSignature `json:"signature"`
-	CodeSignStatus    CodeSignStatus     `json:"codeSignStatus"`
-	CodeSignIntegrity CodeSignIntegrity  `json:"codeSignIntegrity"`
+	Id                     string                  `json:"id"`
+	Name                   string                  `json:"name"`
+	Icon                   string                  `json:"icon"`
+	CanManage              bool                    `json:"canManage"`
+	FairPlay               PreflightFairPlay       `json:"fairPlay"`
+	SinfUserHex            string                  `json:"sinfUserHex"`
+	AccountHint            string                  `json:"accountHint"`
+	CanUnbind              bool                    `json:"canUnbind"`
+	Signature              PreflightSignature      `json:"signature"`
+	CodeSignStatus         CodeSignStatus          `json:"codeSignStatus"`
+	CodeSignIntegrity      CodeSignIntegrity       `json:"codeSignIntegrity"`
+	HasProvisioningProfile bool                    `json:"hasProvisioningProfile"`
+	ProfileType            ProvisioningProfileType `json:"profileType"`
+	ProfileDeviceCount     int                     `json:"profileDeviceCount"`
+	ProfileExpired         bool                    `json:"profileExpired"`
+	CertExpired            bool                    `json:"certExpired"`
 }
 
 type SharePreflight struct {

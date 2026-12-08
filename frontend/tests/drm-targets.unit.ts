@@ -27,6 +27,11 @@ function makeItem(overrides: Partial<SharePreflightItem> = {}): SharePreflightIt
     signature: 'ok',
     codeSignStatus: 'apple_app_store',
     codeSignIntegrity: 'valid',
+    hasProvisioningProfile: false,
+    profileType: '',
+    profileDeviceCount: 0,
+    profileExpired: false,
+    certExpired: false,
     ...overrides,
   }
 }

@@ -5,6 +5,12 @@ import { api } from '../api/http.ts'
 import type { DrmKeySummary, PackageDetails, ProfileSummary } from '../api/types.ts'
 import { useAlive, useLatest } from '../composables/lifetime.ts'
 import { useAction } from '../composables/useAction.ts'
+import {
+  codeSignDetailsBadge,
+  codeSignDetailsMetaParts,
+  codeSignDetailsText,
+  isCodeSignIntegrityBroken,
+} from '../composables/useCodeSignFormat.ts'
 import { bytes, date, formatVersion, purchaseDate } from '../i18n/format.ts'
 import { errorText, t, useErrorMessage } from '../i18n/index.ts'
 import Icon from '../components/Icon.vue'
@@ -163,75 +169,22 @@ async function onKeyAcquired(key: DrmKeySummary) {
 }
 
 const codeSignBroken = computed(() =>
-  Boolean(details.value?.codeSign.integrity && details.value.codeSign.integrity !== 'valid'),
+  details.value ? isCodeSignIntegrityBroken(details.value.codeSign.integrity) : false,
 )
 
-const codeSignText = computed(() => {
-  const cs = details.value?.codeSign
-  if (!cs) return ''
-  if (codeSignBroken.value) {
-    const appleSigned = cs.status === 'apple_app_store' || cs.status === 'apple_developer'
-    if (cs.status === 'self_signed' || appleSigned) {
-      switch (cs.integrity) {
-        case 'executable_mismatch':
-          return appleSigned
-            ? t.value.detailsCodeSignAppleBrokenExec
-            : t.value.detailsCodeSignBrokenExec
-        case 'metadata_mismatch':
-          return appleSigned
-            ? t.value.detailsCodeSignAppleBrokenMeta
-            : t.value.detailsCodeSignBrokenMeta
-        case 'mismatch':
-          return appleSigned
-            ? t.value.detailsCodeSignAppleBrokenBoth
-            : t.value.detailsCodeSignBrokenBoth
-      }
-    }
-  }
-  switch (cs.status) {
-    case 'apple_app_store':
-      return t.value.detailsCodeSignAppStore
-    case 'apple_developer':
-      return t.value.detailsCodeSignDeveloper
-    case 'self_signed':
-      return t.value.detailsCodeSignSelfSigned
-    case 'invalid':
-      return t.value.detailsCodeSignInvalid
-    case 'unsigned':
-      return t.value.detailsCodeSignUnsigned
-    default:
-      return ''
-  }
-})
+const codeSignText = computed(() =>
+  details.value ? codeSignDetailsText(details.value.codeSign, t.value) : '',
+)
 
-const codeSignMetaText = computed(() => {
-  const cs = details.value?.codeSign
-  if (!cs) return ''
-  const parts: string[] = []
-  if (codeSignBroken.value) {
-    const origin =
-      cs.status === 'apple_app_store'
-        ? t.value.detailsCodeSignOriginAppStore
-        : cs.status === 'apple_developer'
-          ? t.value.detailsCodeSignOriginDeveloper
-          : cs.status === 'self_signed'
-            ? t.value.detailsCodeSignOriginSelfSigned
-            : ''
-    if (origin) parts.push(`${t.value.detailsCodeSignOriginPrefix} ${origin}`)
-  }
-  if (cs.signer) parts.push(cs.signer)
-  if (cs.teamId) parts.push(t.value.detailsCodeSignTeam(cs.teamId))
-  return parts.join('; ')
-})
+const codeSignMetaText = computed(() =>
+  details.value
+    ? codeSignDetailsMetaParts(details.value.codeSign, t.value, purchaseDate).join('; ')
+    : '',
+)
 
-const codeSignBadge = computed<{ icon: string; tone: Tone }>(() => {
-  const cs = details.value?.codeSign
-  if (!cs) return { icon: 'unlock', tone: 'muted' }
-  if (codeSignBroken.value) return { icon: 'unlock', tone: 'bad' }
-  if (cs.status === 'apple_app_store') return { icon: 'lock', tone: 'ok' }
-  if (cs.status === 'apple_developer') return { icon: 'lock', tone: 'warn' }
-  return { icon: 'unlock', tone: 'bad' }
-})
+const codeSignBadge = computed<{ icon: string; tone: Tone }>(() =>
+  details.value ? codeSignDetailsBadge(details.value.codeSign) : { icon: 'unlock', tone: 'muted' },
+)
 
 const sourceLabel = computed(() => {
   switch (details.value?.source) {

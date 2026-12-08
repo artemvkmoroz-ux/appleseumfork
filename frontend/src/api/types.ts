@@ -3,7 +3,7 @@ export const defHttpPort = 8_080
 export const productDisplayName = "Appleseum"
 export const productTagline = "The apps you need are here"
 export const productTaglineRu = "Нужные приложения здесь"
-export const productVersion = "1.0.0"
+export const productVersion = "0.0.0"
 export const repositoryUrl = "https://github.com/hyperion-cs/appleseum"
 export const maxSelectionSize = 512
 export const maxPageSize = 128
@@ -28,7 +28,8 @@ export type DrmKeyStatus = "absent" | "pending" | "ready" | "failed" | "limit_re
 export type DrmKeySource = "auto" | "imported" | "one_time"
 export type FilePrivacy = "clean" | "sinf_traces" | "account_data"
 export type PreflightFairPlay = "open" | "portable" | "bound" | "missing_license"
-export type PreflightSignature = "ok" | "warning"
+export type PreflightSignature = "ok" | "warning" | "invalid"
+export type ProvisioningProfileType = "" | "enterprise" | "ad_hoc" | "development" | "app_store_upload" | "testflight" | "unknown"
 export type ExportMode = "portable" | "account"
 export type PackageSource = "appstore" | "store" | "import"
 export type StoreTokenSource = "none" | "db" | "env"
@@ -316,12 +317,19 @@ export interface LibraryVersion {
 export interface CodeSignDetails {
   status: CodeSignStatus
   integrity: CodeSignIntegrity
+  signature: PreflightSignature
   signer: string
   issuer: string
   teamId: string
   identifier: string
   hasCodeResources: boolean
   hasProvisioningProfile: boolean
+  profileType: ProvisioningProfileType
+  profileDeviceCount: number
+  profileExpiresAt: string
+  profileExpired: boolean
+  certExpiresAt: string
+  certExpired: boolean
   hasPreEncryptHashes: boolean
 }
 export interface FairPlayStatus {
@@ -482,6 +490,11 @@ export interface SharePreflightItem {
   signature: PreflightSignature
   codeSignStatus: CodeSignStatus
   codeSignIntegrity: CodeSignIntegrity
+  hasProvisioningProfile: boolean
+  profileType: ProvisioningProfileType
+  profileDeviceCount: number
+  profileExpired: boolean
+  certExpired: boolean
 }
 export interface SharePreflight {
   items: SharePreflightItem[]
