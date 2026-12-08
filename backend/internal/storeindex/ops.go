@@ -357,40 +357,118 @@ func FormatChecksums(entries map[string]string) []byte {
 	return []byte(b.String())
 }
 
+// ComputeDiff computes the release diff between the last published release index (nil on initial release) and active.
+func ComputeDiff(latest *Index, active Index) ReleaseDiff {
+	var diff ReleaseDiff
+	if latest == nil {
+		for _, app := range active.Apps {
+			for _, ver := range app.Versions {
+				diff.Added = append(diff.Added, VersionRef{
+					BundleId: app.BundleId,
+					Version:  ver.Version,
+					Build:    ver.Build,
+				})
+			}
+		}
+		for _, tag := range active.Tags {
+			diff.TagsAdded = append(diff.TagsAdded, tag.Name)
+		}
+		return diff
+	}
+
+	latestVersions := make(map[string]bool)
+	latestApps := make(map[string]App, len(latest.Apps))
+	for _, app := range latest.Apps {
+		latestApps[app.BundleId] = app
+		for _, ver := range app.Versions {
+			latestVersions[app.BundleId+":"+ver.CdHash] = true
+		}
+	}
+
+	activeVersions := make(map[string]bool)
+	for _, app := range active.Apps {
+		for _, ver := range app.Versions {
+			key := app.BundleId + ":" + ver.CdHash
+			activeVersions[key] = true
+			if !latestVersions[key] {
+				diff.Added = append(diff.Added, VersionRef{
+					BundleId: app.BundleId,
+					Version:  ver.Version,
+					Build:    ver.Build,
+				})
+			}
+		}
+		if prev, exists := latestApps[app.BundleId]; exists {
+			if prev.Name != app.Name || !slices.Equal(prev.Tags, app.Tags) || !slices.Equal(prev.Aliases, app.Aliases) {
+				diff.AppsUpdated = append(diff.AppsUpdated, app.BundleId)
+			}
+		}
+	}
+
+	for _, app := range latest.Apps {
+		for _, ver := range app.Versions {
+			if !activeVersions[app.BundleId+":"+ver.CdHash] {
+				diff.Removed = append(diff.Removed, VersionRef{
+					BundleId: app.BundleId,
+					Version:  ver.Version,
+					Build:    ver.Build,
+				})
+			}
+		}
+	}
+
+	latestTags := make(map[string]Tag, len(latest.Tags))
+	for _, tag := range latest.Tags {
+		latestTags[tag.Id] = tag
+	}
+	activeTagIds := make(map[string]bool, len(active.Tags))
+	for _, tag := range active.Tags {
+		activeTagIds[tag.Id] = true
+		prev, exists := latestTags[tag.Id]
+		if !exists {
+			diff.TagsAdded = append(diff.TagsAdded, tag.Name)
+		} else if prev.Name != tag.Name || prev.Color != tag.Color || prev.Weight != tag.Weight || !slices.Equal(prev.Aliases, tag.Aliases) {
+			diff.TagsUpdated = append(diff.TagsUpdated, tag.Name)
+		}
+	}
+	for _, tag := range latest.Tags {
+		if !activeTagIds[tag.Id] {
+			diff.TagsRemoved = append(diff.TagsRemoved, tag.Name)
+		}
+	}
+	return diff
+}
+
 // FormatReleaseNotes formats concise technical English release notes for a draft or published release.
-func FormatReleaseNotes(idx Index, diff ReleaseDiff) string {
+func FormatReleaseNotes(idx Index, latest *Index, diff ReleaseDiff) string {
 	totalVersions := 0
 	tagById := make(map[string]Tag, len(idx.Tags))
+	if latest != nil {
+		for _, tag := range latest.Tags {
+			tagById[tag.Id] = tag
+		}
+	}
 	for _, tag := range idx.Tags {
 		tagById[tag.Id] = tag
 	}
+
 	tagsByBundle := make(map[string]string, len(idx.Apps))
+	activeBundles := make(map[string]bool, len(idx.Apps))
 	for _, app := range idx.Apps {
 		totalVersions += len(app.Versions)
-		if len(app.Tags) == 0 {
-			continue
+		activeBundles[app.BundleId] = true
+		if label := formatBundleTagLabel(app.Tags, tagById); label != "" {
+			tagsByBundle[app.BundleId] = label
 		}
-		resolved := make([]Tag, 0, len(app.Tags))
-		for _, tid := range app.Tags {
-			if tag, ok := tagById[tid]; ok && tag.Name != "" {
-				resolved = append(resolved, tag)
+	}
+	if latest != nil {
+		for _, app := range latest.Apps {
+			if activeBundles[app.BundleId] {
+				continue
 			}
-		}
-		if len(resolved) > 0 {
-			slices.SortFunc(resolved, func(a, b Tag) int {
-				if a.Weight != b.Weight {
-					if b.Weight > a.Weight {
-						return 1
-					}
-					return -1
-				}
-				return compareStringsFold(a.Name, b.Name)
-			})
-			names := make([]string, len(resolved))
-			for i, tag := range resolved {
-				names[i] = tag.Name
+			if label := formatBundleTagLabel(app.Tags, tagById); label != "" {
+				tagsByBundle[app.BundleId] = label
 			}
-			tagsByBundle[app.BundleId] = strings.Join(names, ", ")
 		}
 	}
 
@@ -401,34 +479,103 @@ func FormatReleaseNotes(idx Index, diff ReleaseDiff) string {
 		pluralCount(totalVersions, "version", "versions"),
 	)
 	if len(diff.Added) > 0 {
-		b.WriteString("\n### Added\n")
-		for _, line := range formatReleaseSectionLines(diff.Added, tagsByBundle) {
+		lines := formatReleaseSectionLines(diff.Added, tagsByBundle)
+		fmt.Fprintf(&b, "\n### Apps added — %s (%s)\n",
+			pluralCount(len(lines), "app", "apps"),
+			pluralCount(len(diff.Added), "version", "versions"),
+		)
+		for _, line := range lines {
 			fmt.Fprintf(&b, "- %s\n", line)
-		}
-	}
-	if len(diff.Removed) > 0 {
-		b.WriteString("\n### Removed\n")
-		for _, line := range formatReleaseSectionLines(diff.Removed, tagsByBundle) {
-			fmt.Fprintf(&b, "- %s\n", line)
-		}
-	}
-	if len(diff.TagsUpdated) > 0 {
-		b.WriteString("\n### Tags updated\n")
-		tags := slices.Clone(diff.TagsUpdated)
-		slices.SortFunc(tags, compareStringsFold)
-		for _, name := range tags {
-			fmt.Fprintf(&b, "- %s\n", name)
 		}
 	}
 	if len(diff.AppsUpdated) > 0 {
-		b.WriteString("\n### Apps updated\n")
-		apps := slices.Clone(diff.AppsUpdated)
-		slices.SortFunc(apps, compareStringsFold)
+		apps := uniqueSortedStrings(diff.AppsUpdated)
+		sortBundlesByTags(apps, tagsByBundle)
+		fmt.Fprintf(&b, "\n### Apps updated — %s\n", pluralCount(len(apps), "app", "apps"))
 		for _, bundleId := range apps {
-			fmt.Fprintf(&b, "- `%s`\n", bundleId)
+			if tagLabel := tagsByBundle[bundleId]; tagLabel != "" {
+				fmt.Fprintf(&b, "- [%s]: `%s`\n", tagLabel, bundleId)
+			} else {
+				fmt.Fprintf(&b, "- `%s`\n", bundleId)
+			}
 		}
 	}
+	if len(diff.Removed) > 0 {
+		lines := formatReleaseSectionLines(diff.Removed, tagsByBundle)
+		fmt.Fprintf(&b, "\n### Apps removed — %s (%s)\n",
+			pluralCount(len(lines), "app", "apps"),
+			pluralCount(len(diff.Removed), "version", "versions"),
+		)
+		for _, line := range lines {
+			fmt.Fprintf(&b, "- %s\n", line)
+		}
+	}
+	writeReleaseTagSection(&b, "Tags added", diff.TagsAdded)
+	writeReleaseTagSection(&b, "Tags updated", diff.TagsUpdated)
+	writeReleaseTagSection(&b, "Tags removed", diff.TagsRemoved)
 	return b.String()
+}
+
+func formatBundleTagLabel(tagIds []string, tagById map[string]Tag) string {
+	if len(tagIds) == 0 {
+		return ""
+	}
+	resolved := make([]Tag, 0, len(tagIds))
+	for _, tid := range tagIds {
+		if tag, ok := tagById[tid]; ok && tag.Name != "" {
+			resolved = append(resolved, tag)
+		}
+	}
+	if len(resolved) == 0 {
+		return ""
+	}
+	slices.SortFunc(resolved, func(a, b Tag) int {
+		if a.Weight != b.Weight {
+			if b.Weight > a.Weight {
+				return 1
+			}
+			return -1
+		}
+		return compareStringsFold(a.Name, b.Name)
+	})
+	names := make([]string, len(resolved))
+	for i, tag := range resolved {
+		names[i] = tag.Name
+	}
+	return strings.Join(names, ", ")
+}
+
+func sortBundlesByTags(bundleIds []string, tagsByBundle map[string]string) {
+	slices.SortFunc(bundleIds, func(a, b string) int {
+		ta, tb := tagsByBundle[a], tagsByBundle[b]
+		if (ta == "") != (tb == "") {
+			if ta != "" {
+				return -1
+			}
+			return 1
+		}
+		if c := compareStringsFold(ta, tb); c != 0 {
+			return c
+		}
+		return compareStringsFold(a, b)
+	})
+}
+
+func uniqueSortedStrings(values []string) []string {
+	out := slices.Clone(values)
+	slices.SortFunc(out, compareStringsFold)
+	return slices.Compact(out)
+}
+
+func writeReleaseTagSection(b *strings.Builder, heading string, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	tags := uniqueSortedStrings(names)
+	fmt.Fprintf(b, "\n### %s — %s\n", heading, pluralCount(len(tags), "tag", "tags"))
+	for _, name := range tags {
+		fmt.Fprintf(b, "- %s\n", name)
+	}
 }
 
 func pluralCount(count int, singular, plural string) string {
@@ -447,19 +594,7 @@ func formatReleaseSectionLines(refs []VersionRef, tagsByBundle map[string]string
 		}
 		byBundle[ref.BundleId] = append(byBundle[ref.BundleId], ref)
 	}
-	slices.SortFunc(bundleIds, func(a, b string) int {
-		ta, tb := tagsByBundle[a], tagsByBundle[b]
-		if (ta == "") != (tb == "") {
-			if ta != "" {
-				return -1
-			}
-			return 1
-		}
-		if c := compareStringsFold(ta, tb); c != 0 {
-			return c
-		}
-		return compareStringsFold(a, b)
-	})
+	sortBundlesByTags(bundleIds, tagsByBundle)
 
 	lines := make([]string, 0, len(bundleIds))
 	for _, bundleId := range bundleIds {

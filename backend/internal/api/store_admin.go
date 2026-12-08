@@ -246,7 +246,20 @@ func (a *Server) storeAdminPushDraft(w http.ResponseWriter, r *http.Request, _ v
 		return err
 	}
 	return runStoreStream(w, r, wire.StoreAddSyncing, func(emit func(wire.StoreAddEvent)) (wire.StoreOverview, error) {
-		return a.storeAdmin.PushDraftWithProgress(r.Context(), owner, repo, emit)
+		return a.storeAdmin.StartPush(r.Context(), owner, repo, emit)
+	})
+}
+
+func (a *Server) storeAdminWatchPush(w http.ResponseWriter, r *http.Request, _ visit) error {
+	if a.storeAdmin == nil {
+		return fault.NotFound
+	}
+	owner, repo, err := storeRepoPath(r)
+	if err != nil {
+		return err
+	}
+	return runStoreStream(w, r, wire.StoreAddSyncing, func(emit func(wire.StoreAddEvent)) (wire.StoreOverview, error) {
+		return a.storeAdmin.WatchPush(r.Context(), owner, repo, emit)
 	})
 }
 

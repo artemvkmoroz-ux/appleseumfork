@@ -125,6 +125,17 @@ type StoreOverview struct {
 	Diff              storeindex.ReleaseDiff `json:"diff"`
 	Index             *storeindex.Index      `json:"index"`
 	DraftVersionPaths []string               `json:"draftVersionPaths"`
+	Push              *StorePushStatus       `json:"push"`
+}
+
+// StorePushStatus describes an active background draft push for a store repository.
+type StorePushStatus struct {
+	Stage     StoreAddStage `json:"stage"`
+	Progress  int           `json:"progress"`
+	Sent      int64         `json:"sent,omitempty"`
+	Total     int64         `json:"total,omitempty"`
+	FileIndex int           `json:"fileIndex,omitempty"`
+	FileCount int           `json:"fileCount,omitempty"`
 }
 
 // StoreCheckResult summarizes validation checks for a candidate IPA.

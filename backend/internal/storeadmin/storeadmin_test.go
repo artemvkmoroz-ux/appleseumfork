@@ -42,6 +42,7 @@ type mockGithubServer struct {
 	patchFailStatus int
 	patchFailBody   string
 	lastMakeLatest  string
+	onUpload        func(name string, ctx context.Context) int
 	apiSrv          *httptest.Server
 	cdnSrv          *httptest.Server
 }
@@ -245,6 +246,15 @@ func (m *mockGithubServer) handleApi(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		m.mu.Lock()
+		hook := m.onUpload
+		m.mu.Unlock()
+		if hook != nil {
+			if failStatus := hook(name, r.Context()); failStatus != 0 {
+				w.WriteHeader(failStatus)
+				return
+			}
 		}
 		m.mu.Lock()
 		var asset githubAsset
@@ -606,7 +616,7 @@ func TestStoreAdminFullLifecycle(t *testing.T) {
 	if !strings.HasPrefix(ov2.Index.Apps[0].Versions[0].File.Path, "2026-12-05-001/") {
 		t.Fatalf("expected published alpha path to remain on 2026-12-05-001, got %q", ov2.Index.Apps[0].Versions[0].File.Path)
 	}
-	if !strings.Contains(ov2.ReleaseNotes, "### Removed") || !strings.Contains(ov2.ReleaseNotes, "`ru.example.beta`") {
+	if !strings.Contains(ov2.ReleaseNotes, "### Apps removed — 1 app (1 version)") || !strings.Contains(ov2.ReleaseNotes, "`ru.example.beta`") {
 		t.Fatalf("expected removed version in release notes:\n%s", ov2.ReleaseNotes)
 	}
 	if _, err := svc.Publish(ctx, "hyperion-cs", "appleseum-store"); !errors.Is(err, fault.StoreLocalChanges) {
@@ -984,40 +994,46 @@ func TestComputeDraftDiffIncludesTagsWithoutLatest(t *testing.T) {
 			},
 		},
 	}
-	diff := computeDraftDiff("2026-12-05-001", nil, idx)
-	if !slices.Equal(diff.TagsUpdated, []string{"РСХБ"}) {
-		t.Fatalf("expected TagsUpdated=[РСХБ], got %v", diff.TagsUpdated)
+	diff := storeindex.ComputeDiff(nil, idx)
+	if !slices.Equal(diff.TagsAdded, []string{"РСХБ"}) {
+		t.Fatalf("expected TagsAdded=[РСХБ], got %v", diff.TagsAdded)
+	}
+	if len(diff.TagsUpdated) != 0 || len(diff.TagsRemoved) != 0 {
+		t.Fatalf("expected empty TagsUpdated/TagsRemoved on initial release, got updated=%v removed=%v", diff.TagsUpdated, diff.TagsRemoved)
 	}
 	if len(diff.AppsUpdated) != 0 {
 		t.Fatalf("expected empty AppsUpdated on initial release, got %v", diff.AppsUpdated)
 	}
-	notes := storeindex.FormatReleaseNotes(idx, diff)
+	notes := storeindex.FormatReleaseNotes(idx, nil, diff)
 	for _, want := range []string{
-		"- [РСХБ]: `ru.rshb.dbo` v22.10.2\n",
-		"### Tags updated\n- РСХБ\n",
+		"### Apps added — 1 app (1 version)\n- [РСХБ]: `ru.rshb.dbo` v22.10.2\n",
+		"### Tags added — 1 tag\n- РСХБ\n",
 	} {
 		if !strings.Contains(notes, want) {
 			t.Fatalf("missing %q in release notes:\n%s", want, notes)
 		}
 	}
-	if strings.Contains(notes, "### Apps updated") {
-		t.Fatalf("did not expect Apps updated section on initial release:\n%s", notes)
+	if strings.Contains(notes, "### Apps updated") || strings.Contains(notes, "### Tags updated") {
+		t.Fatalf("did not expect updated sections on initial release:\n%s", notes)
 	}
 }
 
-func TestComputeDraftDiffSkipsNewAppsAndTracksExistingAppUpdates(t *testing.T) {
-	tagId := storeindex.NewTagId()
+func TestComputeDraftDiffSkipsNewAppsAndSeparatesTags(t *testing.T) {
+	tagKept := storeindex.NewTagId()
+	tagRemoved := storeindex.NewTagId()
+	tagAdded := storeindex.NewTagId()
 	latest := storeindex.Index{
 		Version:   1,
 		ReleaseId: "2026-12-04-001",
 		Tags: []storeindex.Tag{
-			{Id: tagId, Name: "Банки", Color: storeindex.TagColorBlue},
+			{Id: tagKept, Name: "Банки", Color: storeindex.TagColorBlue},
+			{Id: tagRemoved, Name: "Устаревший", Color: storeindex.TagColorGray},
 		},
 		Apps: []storeindex.App{
 			{
 				BundleId: "com.example.existing",
 				Name:     "Existing App",
-				Tags:     []string{tagId},
+				Tags:     []string{tagKept},
 				Versions: []storeindex.Version{
 					{
 						Version: "1.0.0",
@@ -1032,19 +1048,22 @@ func TestComputeDraftDiffSkipsNewAppsAndTracksExistingAppUpdates(t *testing.T) {
 	active := storeindex.Index{
 		Version:   1,
 		ReleaseId: "2026-12-05-001",
-		Tags:      latest.Tags,
+		Tags: []storeindex.Tag{
+			{Id: tagKept, Name: "Финансы", Color: storeindex.TagColorBlue},
+			{Id: tagAdded, Name: "Новое", Color: storeindex.TagColorGreen},
+		},
 		Apps: []storeindex.App{
 			{
 				BundleId: "com.example.existing",
 				Name:     "Existing App Renamed",
-				Tags:     []string{tagId},
+				Tags:     []string{tagKept},
 				Aliases:  []string{"alias"},
 				Versions: latest.Apps[0].Versions,
 			},
 			{
 				BundleId: "com.example.brandnew",
 				Name:     "Brand New App",
-				Tags:     []string{tagId},
+				Tags:     []string{tagKept},
 				Aliases:  []string{"newalias"},
 				Versions: []storeindex.Version{
 					{
@@ -1058,9 +1077,22 @@ func TestComputeDraftDiffSkipsNewAppsAndTracksExistingAppUpdates(t *testing.T) {
 		},
 	}
 
-	diff := computeDraftDiff("2026-12-05-001", &latest, active)
+	diff := storeindex.ComputeDiff(&latest, active)
 	if !slices.Equal(diff.AppsUpdated, []string{"com.example.existing"}) {
 		t.Fatalf("expected AppsUpdated=[com.example.existing], got %v", diff.AppsUpdated)
+	}
+	if !slices.Equal(diff.TagsAdded, []string{"Новое"}) {
+		t.Fatalf("expected TagsAdded=[Новое], got %v", diff.TagsAdded)
+	}
+	if !slices.Equal(diff.TagsUpdated, []string{"Финансы"}) {
+		t.Fatalf("expected TagsUpdated=[Финансы], got %v", diff.TagsUpdated)
+	}
+	if !slices.Equal(diff.TagsRemoved, []string{"Устаревший"}) {
+		t.Fatalf("expected TagsRemoved=[Устаревший], got %v", diff.TagsRemoved)
+	}
+	notes := storeindex.FormatReleaseNotes(active, &latest, diff)
+	if !strings.Contains(notes, "### Apps updated — 1 app\n- [Финансы]: `com.example.existing`\n") {
+		t.Fatalf("expected tagged Apps updated line in notes:\n%s", notes)
 	}
 }
 
@@ -1121,11 +1153,11 @@ func TestEmptyTagPreservedAndDraftDeleteClearsReleaseNotes(t *testing.T) {
 	if len(ov.Index.Tags) != 1 || ov.Index.Tags[0].Id != tagId || len(ov.Index.Apps[0].Tags) != 0 {
 		t.Fatalf("expected empty tag preserved with id %q, got tags=%+v appTags=%+v", tagId, ov.Index.Tags, ov.Index.Apps[0].Tags)
 	}
-	if !slices.Contains(ov.Diff.TagsUpdated, "РСХБ") || !strings.Contains(ov.ReleaseNotes, "### Tags updated\n- РСХБ\n") {
+	if !slices.Contains(ov.Diff.TagsAdded, "РСХБ") || !strings.Contains(ov.ReleaseNotes, "### Tags added — 1 tag\n- РСХБ\n") {
 		t.Fatalf("expected empty tag kept in diff/releaseNotes, got diff=%+v notes:\n%s", ov.Diff, ov.ReleaseNotes)
 	}
 
-	// Explicitly deleting that draft-only tag (no LatestTag yet) must also clear it from TagsUpdated / ReleaseNotes.
+	// Explicitly deleting that draft-only tag (no LatestTag yet) must also clear it from TagsAdded / ReleaseNotes.
 	ov, err = svc.DeleteTag(ctx, "hyperion-cs", "appleseum-store", tagId)
 	if err != nil {
 		t.Fatal(err)
@@ -1133,8 +1165,314 @@ func TestEmptyTagPreservedAndDraftDeleteClearsReleaseNotes(t *testing.T) {
 	if len(ov.Index.Tags) != 0 {
 		t.Fatalf("expected tag deleted, got %+v", ov.Index.Tags)
 	}
-	if len(ov.Diff.TagsUpdated) != 0 || strings.Contains(ov.ReleaseNotes, "### Tags updated") || strings.Contains(ov.ReleaseNotes, "РСХБ") {
+	if len(ov.Diff.TagsAdded) != 0 || len(ov.Diff.TagsUpdated) != 0 || len(ov.Diff.TagsRemoved) != 0 || strings.Contains(ov.ReleaseNotes, "### Tags") || strings.Contains(ov.ReleaseNotes, "РСХБ") {
 		t.Fatalf("expected draft-only deleted tag cleared from releaseNotes, got diff=%+v notes:\n%s", ov.Diff, ov.ReleaseNotes)
+	}
+}
+
+func TestLocalTagLifecycleDiffAfterPublish(t *testing.T) {
+	const pat = "github_pat_tag_lifecycle"
+	ctx := context.Background()
+	mockGh := newMockGithubServer(t, pat)
+	curNow := time.Date(2_026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	svc, err := New(Config{
+		DataDir:    t.TempDir(),
+		LocalKey:   bytes.Repeat([]byte{0x47}, 32),
+		ApiBaseUrl: mockGh.apiSrv.URL,
+		Now:        func() time.Time { return curNow },
+		InspectFn:  syntheticZipInspector(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	if _, err := svc.SetToken(ctx, "hyperion-cs", "appleseum-store", pat); err != nil {
+		t.Fatal(err)
+	}
+	ipaPath := buildSyntheticStoreIpa(t, syntheticIpaSpec{
+		bundleId:  "com.example.base",
+		appId:     300_001,
+		name:      "Base App",
+		version:   "1.0.0",
+		build:     "10",
+		minimumOs: "15.0",
+		cdHash:    strings.Repeat("e5", 20),
+		iconPng:   makeTestPngBytes(t, color.NRGBA{R: 0x33, G: 0x66, B: 0x99, A: 0xff}),
+	})
+	if _, err := svc.AddIpa(ctx, "hyperion-cs", "appleseum-store", ipaPath, wire.StoreAddOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ov, err := svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Name:  "PublishedOne",
+		Color: storeindex.TagColorBlue,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagOneId := ov.Index.Tags[0].Id
+	if _, err := svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Name:  "PublishedTwo",
+		Color: storeindex.TagColorRed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PushDraft(ctx, "hyperion-cs", "appleseum-store"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Publish(ctx, "hyperion-cs", "appleseum-store"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Sync(ctx, "hyperion-cs", "appleseum-store"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a new draft-only tag, rename it (stays in TagsAdded), and verify a second draft-only tag deleted cleanly.
+	ov, err = svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Name:  "DraftTemp",
+		Color: storeindex.TagColorAmber,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tempId string
+	for _, tg := range ov.Index.Tags {
+		if tg.Name == "DraftTemp" {
+			tempId = tg.Id
+		}
+	}
+	ov, err = svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Id:    tempId,
+		Name:  "DraftRenamed",
+		Color: storeindex.TagColorAmber,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ov.Diff.TagsAdded, []string{"DraftRenamed"}) || len(ov.Diff.TagsUpdated) != 0 {
+		t.Fatalf("expected renamed draft-only tag in TagsAdded only, got %+v", ov.Diff)
+	}
+	ov, err = svc.DeleteTag(ctx, "hyperion-cs", "appleseum-store", tempId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Diff.TagsAdded) != 0 || len(ov.Diff.TagsRemoved) != 0 {
+		t.Fatalf("expected deleted draft-only tag absent from TagsAdded/TagsRemoved, got %+v", ov.Diff)
+	}
+
+	// Now create one kept draft tag, edit PublishedOne, and delete PublishedTwo (after editing it first).
+	ov, err = svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Name:  "FreshTag",
+		Color: storeindex.TagColorGreen,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tagTwoId string
+	for _, tg := range ov.Index.Tags {
+		if tg.Name == "PublishedTwo" {
+			tagTwoId = tg.Id
+		}
+	}
+	if _, err := svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Id:    tagOneId,
+		Name:  "PublishedOneEdited",
+		Color: storeindex.TagColorPurple,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Id:    tagTwoId,
+		Name:  "PublishedTwoEdited",
+		Color: storeindex.TagColorRed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ov, err = svc.DeleteTag(ctx, "hyperion-cs", "appleseum-store", tagTwoId)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(ov.Diff.TagsAdded, []string{"FreshTag"}) {
+		t.Fatalf("expected TagsAdded=[FreshTag], got %v", ov.Diff.TagsAdded)
+	}
+	if !slices.Equal(ov.Diff.TagsUpdated, []string{"PublishedOneEdited"}) {
+		t.Fatalf("expected TagsUpdated=[PublishedOneEdited], got %v", ov.Diff.TagsUpdated)
+	}
+	if !slices.Equal(ov.Diff.TagsRemoved, []string{"PublishedTwo"}) {
+		t.Fatalf("expected TagsRemoved=[PublishedTwo] (matching origin), got %v", ov.Diff.TagsRemoved)
+	}
+	for _, want := range []string{
+		"### Tags added — 1 tag\n- FreshTag\n",
+		"### Tags updated — 1 tag\n- PublishedOneEdited\n",
+		"### Tags removed — 1 tag\n- PublishedTwo\n",
+	} {
+		if !strings.Contains(ov.ReleaseNotes, want) {
+			t.Fatalf("missing %q in releaseNotes:\n%s", want, ov.ReleaseNotes)
+		}
+	}
+
+	// Attaching a published app to an existing tag without changing tag fields puts the app in AppsUpdated, not the tag in TagsUpdated.
+	if _, err := svc.Sync(ctx, "hyperion-cs", "appleseum-store"); err != nil {
+		t.Fatal(err)
+	}
+	ov, err = svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Id:    tagOneId,
+		Name:  "PublishedOne",
+		Color: storeindex.TagColorBlue,
+		Apps:  []string{"com.example.base"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ov.Diff.AppsUpdated, []string{"com.example.base"}) || len(ov.Diff.TagsUpdated) != 0 {
+		t.Fatalf("expected only AppsUpdated=[com.example.base], got diff=%+v", ov.Diff)
+	}
+	if !strings.Contains(ov.ReleaseNotes, "### Apps updated — 1 app\n- [PublishedOne]: `com.example.base`\n") {
+		t.Fatalf("expected tagged Apps updated in releaseNotes:\n%s", ov.ReleaseNotes)
+	}
+
+	// Reverting the app attachment clears AppsUpdated back to empty diff.
+	ov, err = svc.UpdateApp(ctx, "hyperion-cs", "appleseum-store", "com.example.base", wire.StoreAppUpdateRequest{
+		Name: "Base App",
+		Tags: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ov.Diff.IsEmpty() {
+		t.Fatalf("expected reverted edit to yield empty diff, got %+v", ov.Diff)
+	}
+
+	// Deleting a published version and re-adding the identical IPA cancels out cleanly.
+	ov, err = svc.RemoveVersion(ctx, "hyperion-cs", "appleseum-store", "com.example.base", strings.Repeat("e5", 20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Diff.Removed) != 1 || !strings.Contains(ov.ReleaseNotes, "### Apps removed — 1 app (1 version)\n- `com.example.base` v1.0.0 (`10`)\n") {
+		t.Fatalf("expected removed version in releaseNotes, got diff=%+v notes:\n%s", ov.Diff, ov.ReleaseNotes)
+	}
+	ov, err = svc.AddIpa(ctx, "hyperion-cs", "appleseum-store", ipaPath, wire.StoreAddOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Diff.Added) != 0 || len(ov.Diff.Removed) != 0 || !ov.Diff.IsEmpty() {
+		t.Fatalf("expected re-adding deleted published IPA to cancel out in diff, got %+v", ov.Diff)
+	}
+
+	// Removing a tagged published app preserves its [Tag]: prefix in Apps removed.
+	if _, err := svc.Sync(ctx, "hyperion-cs", "appleseum-store"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Id:    tagOneId,
+		Name:  "PublishedOne",
+		Color: storeindex.TagColorBlue,
+		Apps:  []string{"com.example.base"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PushDraft(ctx, "hyperion-cs", "appleseum-store"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Publish(ctx, "hyperion-cs", "appleseum-store"); err != nil {
+		t.Fatal(err)
+	}
+	ov, err = svc.RemoveVersion(ctx, "hyperion-cs", "appleseum-store", "com.example.base", strings.Repeat("e5", 20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ov.ReleaseNotes, "### Apps removed — 1 app (1 version)\n- [PublishedOne]: `com.example.base` v1.0.0 (`10`)\n") {
+		t.Fatalf("expected [PublishedOne] preserved in Apps removed after full app removal:\n%s", ov.ReleaseNotes)
+	}
+}
+
+func TestMigratedV1DbBackfillsLatestIndexOnPush(t *testing.T) {
+	const pat = "github_pat_migrated_v1"
+	ctx := context.Background()
+	mockGh := newMockGithubServer(t, pat)
+	curNow := time.Date(2_026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	svc, err := New(Config{
+		DataDir:    t.TempDir(),
+		LocalKey:   bytes.Repeat([]byte{0x49}, 32),
+		ApiBaseUrl: mockGh.apiSrv.URL,
+		Now:        func() time.Time { return curNow },
+		InspectFn:  syntheticZipInspector(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	if _, err := svc.SetToken(ctx, "hyperion-cs", "appleseum-store", pat); err != nil {
+		t.Fatal(err)
+	}
+	ipaOne := buildSyntheticStoreIpa(t, syntheticIpaSpec{
+		bundleId:  "com.example.first",
+		appId:     400_001,
+		name:      "First App",
+		version:   "1.0.0",
+		build:     "10",
+		minimumOs: "15.0",
+		cdHash:    strings.Repeat("f1", 20),
+		iconPng:   makeTestPngBytes(t, color.NRGBA{R: 0x10, G: 0x20, B: 0x30, A: 0xff}),
+	})
+	if _, err := svc.AddIpa(ctx, "hyperion-cs", "appleseum-store", ipaOne, wire.StoreAddOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PushDraft(ctx, "hyperion-cs", "appleseum-store"); err != nil {
+		t.Fatal(err)
+	}
+	pub, err := svc.Publish(ctx, "hyperion-cs", "appleseum-store")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a migrated v1 store.db that has LatestTag != "" and empty LatestIndexYaml.
+	storeDb, err := svc.openExistingDb("hyperion-cs", "appleseum-store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := storeDb.LoadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storeDb.SaveLatestIndex(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add a second app locally before any Sync; Overview must NOT list the already-published app as added.
+	ipaTwo := buildSyntheticStoreIpa(t, syntheticIpaSpec{
+		bundleId:  "com.example.second",
+		appId:     400_002,
+		name:      "Second App",
+		version:   "2.0.0",
+		build:     "20",
+		minimumOs: "15.0",
+		cdHash:    strings.Repeat("f2", 20),
+		iconPng:   makeTestPngBytes(t, color.NRGBA{R: 0x40, G: 0x50, B: 0x60, A: 0xff}),
+	})
+	ov, err := svc.AddIpa(ctx, "hyperion-cs", "appleseum-store", ipaTwo, wire.StoreAddOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Diff.Added) != 1 || ov.Diff.Added[0].BundleId != "com.example.second" {
+		t.Fatalf("expected fallback diff to include only new draft app, got %+v (latestTag=%q)", ov.Diff, st.LatestTag)
+	}
+
+	// PushDraft backfills latest_index_yaml from GitHub and writes accurate Release Notes on the draft.
+	ov, err = svc.PushDraft(ctx, "hyperion-cs", "appleseum-store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.Diff.Added) != 1 || ov.Diff.Added[0].BundleId != "com.example.second" {
+		t.Fatalf("expected PushDraft to backfill latest_index_yaml for %s, got diff=%+v", pub.ReleaseId, ov.Diff)
+	}
+	stAfter, err := storeDb.LoadState(ctx)
+	if err != nil || len(stAfter.LatestIndexYaml) == 0 {
+		t.Fatalf("expected LatestIndexYaml populated after PushDraft, got len=%d err=%v", len(stAfter.LatestIndexYaml), err)
 	}
 }
 
@@ -1268,5 +1606,217 @@ func TestInspectCandidatePrefersItemName(t *testing.T) {
 	}
 	if !res.Valid || res.Name != "Tinkoff Business" {
 		t.Fatalf("expected valid check preferring ItemName, got valid=%v name=%q errors=%v", res.Valid, res.Name, res.Errors)
+	}
+}
+
+func TestBackgroundPushSurvivesCallerCancelAndShutdown(t *testing.T) {
+	const pat = "github_pat_bg_push"
+	mockGh := newMockGithubServer(t, pat)
+	uploadStarted := make(chan struct{})
+	releaseUpload := make(chan int)
+	var uploadCalls sync.Mutex
+	uploadCount := 0
+	var startOnce sync.Once
+	mockGh.onUpload = func(name string, reqCtx context.Context) int {
+		if !strings.HasSuffix(name, ".ipa") {
+			return 0
+		}
+		uploadCalls.Lock()
+		uploadCount++
+		uploadCalls.Unlock()
+		startOnce.Do(func() { close(uploadStarted) })
+		select {
+		case status := <-releaseUpload:
+			return status
+		case <-reqCtx.Done():
+			return http.StatusServiceUnavailable
+		}
+	}
+
+	svc, err := New(Config{
+		DataDir:    t.TempDir(),
+		LocalKey:   bytes.Repeat([]byte{0x55}, 32),
+		ApiBaseUrl: mockGh.apiSrv.URL,
+		Now:        func() time.Time { return time.Date(2_026, 12, 8, 12, 0, 0, 0, time.UTC) },
+		InspectFn:  syntheticZipInspector(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	ctx := context.Background()
+	if _, err := svc.SetToken(ctx, "hyperion-cs", "appleseum-store", pat); err != nil {
+		t.Fatal(err)
+	}
+	ipaPath := buildSyntheticStoreIpa(t, syntheticIpaSpec{
+		bundleId:  "com.example.bg",
+		appId:     200_001,
+		name:      "Bg App",
+		version:   "1.0.0",
+		build:     "10",
+		minimumOs: "15.0",
+		cdHash:    strings.Repeat("b2", 20),
+		iconPng:   makeTestPngBytes(t, color.NRGBA{R: 0x20, G: 0x90, B: 0x50, A: 0xff}),
+	})
+	if _, err := svc.AddIpa(ctx, "hyperion-cs", "appleseum-store", ipaPath, wire.StoreAddOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	callerCtx, cancelCaller := context.WithCancel(ctx)
+	startDone := make(chan error, 1)
+	go func() {
+		_, err := svc.StartPush(callerCtx, "hyperion-cs", "appleseum-store", nil)
+		startDone <- err
+	}()
+
+	<-uploadStarted
+	cancelCaller()
+	if err := <-startDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on caller cancel, got %v", err)
+	}
+
+	// Overview reports active uploading status.
+	ov, err := svc.Overview(ctx, "hyperion-cs", "appleseum-store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.Push == nil || ov.Push.Stage != wire.StoreAddUploading {
+		t.Fatalf("expected active uploading status in overview, got %+v", ov.Push)
+	}
+
+	// Concurrent mutations must fail immediately with fault.Busy while pushing.
+	if _, err := svc.Sync(ctx, "hyperion-cs", "appleseum-store"); !errors.Is(err, fault.Busy) {
+		t.Fatalf("expected fault.Busy from Sync during push, got %v", err)
+	}
+	if _, err := svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Name:  "Busy",
+		Color: storeindex.TagColorBlue,
+	}); !errors.Is(err, fault.Busy) {
+		t.Fatalf("expected fault.Busy from SaveTag during push, got %v", err)
+	}
+	if err := svc.RemoveStore("hyperion-cs", "appleseum-store"); !errors.Is(err, fault.Busy) {
+		t.Fatalf("expected fault.Busy from RemoveStore during push, got %v", err)
+	}
+	if _, err := svc.Publish(ctx, "hyperion-cs", "appleseum-store"); !errors.Is(err, fault.Busy) {
+		t.Fatalf("expected fault.Busy from Publish during push, got %v", err)
+	}
+
+	// Calling StartPush again attaches to the existing job without launching a duplicate upload.
+	joinDone := make(chan wire.StoreOverview, 1)
+	joinErr := make(chan error, 1)
+	go func() {
+		joined, err := svc.StartPush(ctx, "hyperion-cs", "appleseum-store", nil)
+		joinDone <- joined
+		joinErr <- err
+	}()
+
+	// Attaching via WatchPush receives live progress and final overview.
+	watchEvents := make(chan wire.StoreAddEvent, 16)
+	watchDone := make(chan wire.StoreOverview, 1)
+	watchErr := make(chan error, 1)
+	go func() {
+		watched, err := svc.WatchPush(ctx, "hyperion-cs", "appleseum-store", func(ev wire.StoreAddEvent) {
+			watchEvents <- ev
+		})
+		watchDone <- watched
+		watchErr <- err
+	}()
+
+	// Ensure WatchPush receives the current uploading snapshot before releasing the upload.
+	firstEv := <-watchEvents
+	if firstEv.Stage != wire.StoreAddUploading {
+		t.Fatalf("expected initial watched stage uploading, got %+v", firstEv)
+	}
+
+	close(releaseUpload)
+	if err := <-joinErr; err != nil {
+		t.Fatalf("second StartPush failed: %v", err)
+	}
+	if err := <-watchErr; err != nil {
+		t.Fatalf("WatchPush failed: %v", err)
+	}
+	joinedOv := <-joinDone
+	watchedOv := <-watchDone
+	if joinedOv.Push != nil || watchedOv.Push != nil || watchedOv.HasLocalChanges || !watchedOv.HasDraft {
+		t.Fatalf("unexpected finished push overviews: joined=%+v watched=%+v", joinedOv.Push, watchedOv)
+	}
+
+	uploadCalls.Lock()
+	calls := uploadCount
+	uploadCalls.Unlock()
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 IPA upload across StartPush calls, got %d", calls)
+	}
+
+	// Failed background push is replayed by WatchPush, then cleared on next mutation.
+	ipaPath2 := buildSyntheticStoreIpa(t, syntheticIpaSpec{
+		bundleId:  "com.example.bg2",
+		appId:     200_002,
+		name:      "Bg App 2",
+		version:   "1.0.0",
+		build:     "20",
+		minimumOs: "15.0",
+		cdHash:    strings.Repeat("c3", 20),
+		iconPng:   makeTestPngBytes(t, color.NRGBA{R: 0x90, G: 0x30, B: 0x40, A: 0xff}),
+	})
+	if _, err := svc.AddIpa(ctx, "hyperion-cs", "appleseum-store", ipaPath2, wire.StoreAddOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	mockGh.mu.Lock()
+	mockGh.onUpload = func(name string, _ context.Context) int {
+		if !strings.HasSuffix(name, ".ipa") {
+			return 0
+		}
+		return http.StatusBadGateway
+	}
+	mockGh.mu.Unlock()
+
+	if _, err := svc.StartPush(ctx, "hyperion-cs", "appleseum-store", nil); !errors.Is(err, fault.StoreGithubUnavailable) {
+		t.Fatalf("expected StoreGithubUnavailable on failed push, got %v", err)
+	}
+	if _, err := svc.WatchPush(ctx, "hyperion-cs", "appleseum-store", nil); !errors.Is(err, fault.StoreGithubUnavailable) {
+		t.Fatalf("expected WatchPush to replay StoreGithubUnavailable, got %v", err)
+	}
+
+	// A subsequent mutation clears the finished failed push result.
+	if _, err := svc.SaveTag(ctx, "hyperion-cs", "appleseum-store", wire.StoreTagSaveRequest{
+		Name:  "Cleared",
+		Color: storeindex.TagColorGreen,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clearedOv, err := svc.WatchPush(ctx, "hyperion-cs", "appleseum-store", nil)
+	if err != nil {
+		t.Fatalf("expected WatchPush to fall back to Overview after mutation, got %v", err)
+	}
+	if clearedOv.Push != nil {
+		t.Fatalf("expected nil push in cleared overview, got %+v", clearedOv.Push)
+	}
+
+	// BeginShutdown cancels an in-flight background push and observers receive fault.ServerUnavailable.
+	shutdownStarted := make(chan struct{})
+	var shutOnce sync.Once
+	mockGh.mu.Lock()
+	mockGh.onUpload = func(name string, reqCtx context.Context) int {
+		if !strings.HasSuffix(name, ".ipa") {
+			return 0
+		}
+		shutOnce.Do(func() { close(shutdownStarted) })
+		<-reqCtx.Done()
+		return http.StatusServiceUnavailable
+	}
+	mockGh.mu.Unlock()
+
+	shutErr := make(chan error, 1)
+	go func() {
+		_, err := svc.StartPush(context.Background(), "hyperion-cs", "appleseum-store", nil)
+		shutErr <- err
+	}()
+	<-shutdownStarted
+	svc.BeginShutdown()
+	if err := <-shutErr; !errors.Is(err, fault.ServerUnavailable) {
+		t.Fatalf("expected fault.ServerUnavailable after BeginShutdown, got %v", err)
 	}
 }

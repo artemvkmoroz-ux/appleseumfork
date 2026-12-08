@@ -145,8 +145,20 @@ type VersionRef struct {
 type ReleaseDiff struct {
 	Added       []VersionRef `json:"added,omitempty"`
 	Removed     []VersionRef `json:"removed,omitempty"`
+	TagsAdded   []string     `json:"tagsAdded,omitempty"`
 	TagsUpdated []string     `json:"tagsUpdated,omitempty"`
+	TagsRemoved []string     `json:"tagsRemoved,omitempty"`
 	AppsUpdated []string     `json:"appsUpdated,omitempty"`
+}
+
+// IsEmpty reports whether the diff records any app or tag changes.
+func (d ReleaseDiff) IsEmpty() bool {
+	return len(d.Added) == 0 &&
+		len(d.Removed) == 0 &&
+		len(d.TagsAdded) == 0 &&
+		len(d.TagsUpdated) == 0 &&
+		len(d.TagsRemoved) == 0 &&
+		len(d.AppsUpdated) == 0
 }
 
 // DuplicateError reports that a candidate IPA duplicates an existing store version.

@@ -590,7 +590,9 @@ export interface VersionRef {
 export interface ReleaseDiff {
   added: VersionRef[]
   removed: VersionRef[]
+  tagsAdded: string[]
   tagsUpdated: string[]
+  tagsRemoved: string[]
   appsUpdated: string[]
 }
 export interface StoreMeta {
@@ -639,6 +641,14 @@ export interface Index {
   tags: Tag[]
   apps: App[]
 }
+export interface StorePushStatus {
+  stage: StoreAddStage
+  progress: number
+  sent: number
+  total: number
+  fileIndex: number
+  fileCount: number
+}
 export interface StoreOverview {
   owner: string
   repo: string
@@ -657,6 +667,7 @@ export interface StoreOverview {
   diff: ReleaseDiff
   index: Index | null
   draftVersionPaths: string[]
+  push: StorePushStatus | null
 }
 export interface StoreTokenRequest {
   token: string

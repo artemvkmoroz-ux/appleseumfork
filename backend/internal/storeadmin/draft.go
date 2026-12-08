@@ -77,8 +77,11 @@ func (s *Service) AddIpaWithProgress(ctx context.Context, owner, repo, ipaPath s
 	if err := validateRepo(owner, repo); err != nil {
 		return wire.StoreOverview{}, err
 	}
-	lk := s.repoLock(owner + "/" + repo)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(owner + "/" + repo)
+	if err != nil {
+		rawlog.Log("store-admin add ipa error=%s", faultOrError(err))
+		return wire.StoreOverview{}, err
+	}
 	defer lk.mut.Unlock()
 
 	lk.rw.RLock()
@@ -94,7 +97,7 @@ func (s *Service) AddIpaWithProgress(ctx context.Context, owner, repo, ipaPath s
 		rawlog.Log("store-admin add ipa error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
-	idx, diff, pending, targetTag, err := s.loadLocalWorkingState(st, owner, repo)
+	idx, pending, _, err := s.loadLocalWorkingState(st, owner, repo)
 	if err != nil {
 		rawlog.Log("store-admin add ipa error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
@@ -102,7 +105,7 @@ func (s *Service) AddIpaWithProgress(ctx context.Context, owner, repo, ipaPath s
 
 	emit(wire.StoreAddEvent{Stage: wire.StoreAddPreparing})
 	prepEnd := rawlog.Begin("store-admin prepare ipa")
-	prep, err := prepareCandidate(ctx, ipaPath, storeDb.IpaDir(), targetTag, idx, opts.AllowSameVersion, s.inspectFn)
+	prep, err := prepareCandidate(ctx, ipaPath, storeDb.IpaDir(), localWorkingTag(st, idx, s.now()), idx, opts.AllowSameVersion, s.inspectFn)
 	prepEnd()
 	rawlog.Log("store-admin prepare ipa repacked=%t size=%d error=%s", prep.repacked, prep.version.File.Size, faultOrError(err))
 	if err != nil {
@@ -117,18 +120,10 @@ func (s *Service) AddIpaWithProgress(ctx context.Context, owner, repo, ipaPath s
 
 	nextIdx := idx.Clone()
 	storeindex.UpsertVersion(&nextIdx, prep.appMeta, prep.version)
-	diff.Added = append(diff.Added, storeindex.VersionRef{
-		BundleId: prep.appMeta.BundleId,
-		Version:  prep.version.Version,
-		Build:    prep.version.Build,
-	})
 	if len(opts.TagIds) > 0 {
 		if err := storeindex.AttachAppTags(&nextIdx, prep.appMeta.BundleId, opts.TagIds); err != nil {
 			rawlog.Log("store-admin add ipa error=%s", fault.StoreInvalidTag)
 			return wire.StoreOverview{}, fmt.Errorf("%w: %v", fault.StoreInvalidTag, err)
-		}
-		if appHasPublishedVersion(nextIdx, targetTag, prep.appMeta.BundleId) {
-			diff.AppsUpdated = appendUniqueName(diff.AppsUpdated, prep.appMeta.BundleId)
 		}
 	}
 
@@ -158,7 +153,7 @@ func (s *Service) AddIpaWithProgress(ctx context.Context, owner, repo, ipaPath s
 
 	pending.UploadAssets = appendUniqueName(pending.UploadAssets, prep.assetName)
 	pending.DeleteAssets = removeStringItem(pending.DeleteAssets, prep.assetName)
-	if err := saveLocalWorkingState(ctx, storeDb, nextIdx, diff, pending); err != nil {
+	if err := saveLocalWorkingState(ctx, storeDb, nextIdx, pending); err != nil {
 		rawlog.Log("store-admin add ipa error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
@@ -174,8 +169,11 @@ func (s *Service) RemoveVersion(ctx context.Context, owner, repo, bundleId, cdHa
 	if err := validateRepo(owner, repo); err != nil {
 		return wire.StoreOverview{}, err
 	}
-	lk := s.repoLock(owner + "/" + repo)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(owner + "/" + repo)
+	if err != nil {
+		rawlog.Log("store-admin remove version error=%s", faultOrError(err))
+		return wire.StoreOverview{}, err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -190,7 +188,7 @@ func (s *Service) RemoveVersion(ctx context.Context, owner, repo, bundleId, cdHa
 		rawlog.Log("store-admin remove version error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
-	idx, diff, pending, _, err := s.loadLocalWorkingState(st, owner, repo)
+	idx, pending, _, err := s.loadLocalWorkingState(st, owner, repo)
 	if err != nil {
 		rawlog.Log("store-admin remove version error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
@@ -236,21 +234,13 @@ func (s *Service) RemoveVersion(ctx context.Context, owner, repo, bundleId, cdHa
 	case isLocalStaged:
 		pending.UploadAssets = removeStringItem(pending.UploadAssets, assetName)
 		_ = os.Remove(filepath.Join(storeDb.IpaDir(), assetName))
-		diff.Added = removeVersionRef(diff.Added, bundleId, removed.Version, removed.Build)
 	case isRemoteDraft:
 		if assetName != "" {
 			pending.DeleteAssets = appendUniqueName(pending.DeleteAssets, assetName)
 		}
-		diff.Added = removeVersionRef(diff.Added, bundleId, removed.Version, removed.Build)
-	default:
-		diff.Removed = append(diff.Removed, storeindex.VersionRef{
-			BundleId: bundleId,
-			Version:  removed.Version,
-			Build:    removed.Build,
-		})
 	}
 
-	if err := saveLocalWorkingState(ctx, storeDb, idx, diff, pending); err != nil {
+	if err := saveLocalWorkingState(ctx, storeDb, idx, pending); err != nil {
 		rawlog.Log("store-admin remove version error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
@@ -265,8 +255,11 @@ func (s *Service) SaveTag(ctx context.Context, owner, repo string, req wire.Stor
 	if err := validateRepo(owner, repo); err != nil {
 		return wire.StoreOverview{}, err
 	}
-	lk := s.repoLock(owner + "/" + repo)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(owner + "/" + repo)
+	if err != nil {
+		rawlog.Log("store-admin save tag error=%s", faultOrError(err))
+		return wire.StoreOverview{}, err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -281,28 +274,18 @@ func (s *Service) SaveTag(ctx context.Context, owner, repo string, req wire.Stor
 		rawlog.Log("store-admin save tag error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
-	idx, diff, pending, _, err := s.loadLocalWorkingState(st, owner, repo)
+	idx, pending, _, err := s.loadLocalWorkingState(st, owner, repo)
 	if err != nil {
 		rawlog.Log("store-admin save tag error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
 
-	var prevTag storeindex.Tag
-	var hadPrev bool
-	if strings.TrimSpace(req.Id) != "" {
-		prevTag, _, hadPrev = storeindex.FindTag(idx, req.Id, "")
-	}
-	saved, err := storeindex.SaveTag(&idx, req.Id, req.Name, req.Color, req.Weight, req.Aliases, req.Apps)
-	if err != nil {
+	if _, err := storeindex.SaveTag(&idx, req.Id, req.Name, req.Color, req.Weight, req.Aliases, req.Apps); err != nil {
 		rawlog.Log("store-admin save tag error=%s", fault.StoreInvalidTag)
 		return wire.StoreOverview{}, fmt.Errorf("%w: %v", fault.StoreInvalidTag, err)
 	}
-	if hadPrev && prevTag.Name != saved.Name {
-		diff.TagsUpdated = removeStringItem(diff.TagsUpdated, prevTag.Name)
-	}
-	diff.TagsUpdated = appendUniqueName(diff.TagsUpdated, saved.Name)
 
-	if err := saveLocalWorkingState(ctx, storeDb, idx, diff, pending); err != nil {
+	if err := saveLocalWorkingState(ctx, storeDb, idx, pending); err != nil {
 		rawlog.Log("store-admin save tag error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
@@ -317,8 +300,11 @@ func (s *Service) DeleteTag(ctx context.Context, owner, repo, tagId string) (wir
 	if err := validateRepo(owner, repo); err != nil {
 		return wire.StoreOverview{}, err
 	}
-	lk := s.repoLock(owner + "/" + repo)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(owner + "/" + repo)
+	if err != nil {
+		rawlog.Log("store-admin delete tag error=%s", faultOrError(err))
+		return wire.StoreOverview{}, err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -333,24 +319,18 @@ func (s *Service) DeleteTag(ctx context.Context, owner, repo, tagId string) (wir
 		rawlog.Log("store-admin delete tag error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
-	idx, diff, pending, _, err := s.loadLocalWorkingState(st, owner, repo)
+	idx, pending, _, err := s.loadLocalWorkingState(st, owner, repo)
 	if err != nil {
 		rawlog.Log("store-admin delete tag error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
 
-	removed, err := storeindex.DeleteTag(&idx, tagId)
-	if err != nil {
+	if _, err := storeindex.DeleteTag(&idx, tagId); err != nil {
 		rawlog.Log("store-admin delete tag error=%s", fault.StoreInvalidTag)
 		return wire.StoreOverview{}, fmt.Errorf("%w: %v", fault.StoreInvalidTag, err)
 	}
-	if st.LatestTag == "" {
-		diff.TagsUpdated = removeStringItem(diff.TagsUpdated, removed.Name)
-	} else {
-		diff.TagsUpdated = appendUniqueName(diff.TagsUpdated, removed.Name)
-	}
 
-	if err := saveLocalWorkingState(ctx, storeDb, idx, diff, pending); err != nil {
+	if err := saveLocalWorkingState(ctx, storeDb, idx, pending); err != nil {
 		rawlog.Log("store-admin delete tag error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
@@ -365,8 +345,11 @@ func (s *Service) UpdateApp(ctx context.Context, owner, repo, bundleId string, r
 	if err := validateRepo(owner, repo); err != nil {
 		return wire.StoreOverview{}, err
 	}
-	lk := s.repoLock(owner + "/" + repo)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(owner + "/" + repo)
+	if err != nil {
+		rawlog.Log("store-admin update app error=%s", faultOrError(err))
+		return wire.StoreOverview{}, err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -381,7 +364,7 @@ func (s *Service) UpdateApp(ctx context.Context, owner, repo, bundleId string, r
 		rawlog.Log("store-admin update app error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
-	idx, diff, pending, targetTag, err := s.loadLocalWorkingState(st, owner, repo)
+	idx, pending, _, err := s.loadLocalWorkingState(st, owner, repo)
 	if err != nil {
 		rawlog.Log("store-admin update app error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
@@ -391,11 +374,8 @@ func (s *Service) UpdateApp(ctx context.Context, owner, repo, bundleId string, r
 		rawlog.Log("store-admin update app error=%s", fault.StoreInvalidTag)
 		return wire.StoreOverview{}, fmt.Errorf("%w: %v", fault.StoreInvalidTag, err)
 	}
-	if appHasPublishedVersion(idx, targetTag, bundleId) {
-		diff.AppsUpdated = appendUniqueName(diff.AppsUpdated, bundleId)
-	}
 
-	if err := saveLocalWorkingState(ctx, storeDb, idx, diff, pending); err != nil {
+	if err := saveLocalWorkingState(ctx, storeDb, idx, pending); err != nil {
 		rawlog.Log("store-admin update app error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
@@ -414,20 +394,14 @@ func decodePending(raw []byte) (localPendingState, error) {
 	return out, nil
 }
 
-func (s *Service) loadLocalWorkingState(st db.StoreAdminState, owner, repo string) (storeindex.Index, storeindex.ReleaseDiff, localPendingState, string, error) {
+func (s *Service) loadLocalWorkingState(st db.StoreAdminState, owner, repo string) (storeindex.Index, localPendingState, string, error) {
 	idx, err := s.currentIndexOrEmpty(st, owner, repo)
 	if err != nil {
-		return storeindex.Index{}, storeindex.ReleaseDiff{}, localPendingState{}, "", err
-	}
-	var diff storeindex.ReleaseDiff
-	if len(st.DiffJson) > 0 {
-		if err := json.Unmarshal(st.DiffJson, &diff); err != nil {
-			return storeindex.Index{}, storeindex.ReleaseDiff{}, localPendingState{}, "", fmt.Errorf("storeadmin: decode diff: %w", err)
-		}
+		return storeindex.Index{}, localPendingState{}, "", err
 	}
 	pending, err := decodePending(st.PendingJson)
 	if err != nil {
-		return storeindex.Index{}, storeindex.ReleaseDiff{}, localPendingState{}, "", err
+		return storeindex.Index{}, localPendingState{}, "", err
 	}
 
 	targetTag := localWorkingTag(st, idx, s.now())
@@ -439,15 +413,11 @@ func (s *Service) loadLocalWorkingState(st db.StoreAdminState, owner, repo strin
 		oldDraft = idx.ReleaseId
 	}
 	storeindex.RetagDraft(&idx, oldDraft, targetTag)
-	return idx, diff, pending, targetTag, nil
+	return idx, pending, targetTag, nil
 }
 
-func saveLocalWorkingState(ctx context.Context, storeDb *db.StoreAdminDb, idx storeindex.Index, diff storeindex.ReleaseDiff, pending localPendingState) error {
+func saveLocalWorkingState(ctx context.Context, storeDb *db.StoreAdminDb, idx storeindex.Index, pending localPendingState) error {
 	yamlBytes, err := storeindex.EncodeYaml(idx)
-	if err != nil {
-		return err
-	}
-	diffJson, err := json.Marshal(diff)
 	if err != nil {
 		return err
 	}
@@ -455,7 +425,7 @@ func saveLocalWorkingState(ctx context.Context, storeDb *db.StoreAdminDb, idx st
 	if err != nil {
 		return err
 	}
-	return storeDb.SaveLocalState(ctx, yamlBytes, diffJson, pendingJson, true)
+	return storeDb.SaveLocalState(ctx, yamlBytes, pendingJson, true)
 }
 
 func localWorkingTag(st db.StoreAdminState, idx storeindex.Index, now time.Time) string {
@@ -493,32 +463,9 @@ func removeStringItem(items []string, target string) []string {
 	return items
 }
 
-func removeVersionRef(refs []storeindex.VersionRef, bundleId, version, build string) []storeindex.VersionRef {
-	for i, r := range refs {
-		if r.BundleId == bundleId && r.Version == version && r.Build == build {
-			return slices.Delete(refs, i, i+1)
-		}
-	}
-	return refs
-}
-
 func appendUniqueName(dst []string, name string) []string {
 	if name == "" || slices.Contains(dst, name) {
 		return dst
 	}
 	return append(dst, name)
-}
-
-func appHasPublishedVersion(idx storeindex.Index, draftTag, bundleId string) bool {
-	app, _, found := storeindex.FindApp(idx, bundleId)
-	if !found || draftTag == "" {
-		return false
-	}
-	prefix := draftTag + "/"
-	for _, ver := range app.Versions {
-		if !strings.HasPrefix(ver.File.Path, prefix) {
-			return true
-		}
-	}
-	return false
 }

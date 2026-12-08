@@ -6,6 +6,7 @@ import {
   type StoreAppUpdateRequest,
   type StoreOverview,
   type StorePublishResult,
+  type StorePushStatus,
   type StoreRepoRef,
   type StoreRepoSummary,
   type StoreTagSaveRequest,
@@ -60,15 +61,32 @@ function writeSavedRepo(slug: string) {
   }
 }
 
+function pushStatusToProgress(status: StorePushStatus): storeApi.StoreIpaProgress {
+  if (status.stage === 'uploading') {
+    return {
+      stage: 'uploading',
+      percent: Math.max(0, Math.min(99, Math.floor(status.progress ?? 0))),
+      sent: status.sent,
+      total: status.total,
+      fileIndex: status.fileIndex || undefined,
+      fileCount: status.fileCount || undefined,
+    }
+  }
+  return { stage: status.stage }
+}
+
 export function useStoreAdmin(errorCode: Ref<string>) {
   const alive = useAlive()
   const overviewOrder = useLatest()
   const action = useAction(errorCode)
   let overviewController: AbortController | null = null
+  let pushController: AbortController | null = null
 
   onScopeDispose(() => {
     overviewController?.abort()
     overviewController = null
+    pushController?.abort()
+    pushController = null
   })
 
   const stores = ref<StoreRepoSummary[]>([])
@@ -103,7 +121,7 @@ export function useStoreAdmin(errorCode: Ref<string>) {
     return map
   })
 
-  function applyOverview(next: StoreOverview, clearPublish = true) {
+  function applyOverview(next: StoreOverview, clearPublish = true, attachActivePush = true) {
     const slug = `${next.owner}/${next.repo}`
     if (selectedSlug.value && slug !== selectedSlug.value) return
     overviewOrder.cancel()
@@ -125,6 +143,9 @@ export function useStoreAdmin(errorCode: Ref<string>) {
           }
         : item,
     )
+    if (attachActivePush && next.push && !action.busy.value) {
+      void attachPush(next.owner, next.repo, next.push)
+    }
   }
 
   async function runValue<T>(name: string, fn: () => Promise<T>): Promise<T | null> {
@@ -195,6 +216,9 @@ export function useStoreAdmin(errorCode: Ref<string>) {
     const refRepo = parseRepoSlug(slug)
     if (!refRepo) return
     const normalized = `${refRepo.owner}/${refRepo.repo}`
+    pushController?.abort()
+    pushController = null
+    pushProgress.value = null
     selectedSlug.value = normalized
     writeSavedRepo(normalized)
     overview.value = null
@@ -288,20 +312,55 @@ export function useStoreAdmin(errorCode: Ref<string>) {
     })
   }
 
-  async function pushDraft(): Promise<StoreOverview | null> {
+  async function streamPush(
+    owner: string,
+    repo: string,
+    initialProgress: storeApi.StoreIpaProgress,
+    runStream: (
+      onProgress: (progress: storeApi.StoreIpaProgress) => void,
+      signal: AbortSignal,
+    ) => Promise<StoreOverview>,
+  ): Promise<StoreOverview | null> {
+    const slug = `${owner}/${repo}`
     return runValue('push', async () => {
-      const repo = currentRepo()
-      pushProgress.value = { stage: 'syncing' }
+      pushController?.abort()
+      const controller = new AbortController()
+      pushController = controller
+      pushProgress.value = initialProgress
       try {
-        const next = await storeApi.pushDraft(repo.owner, repo.repo, (prog) => {
-          if (alive()) pushProgress.value = prog
-        })
-        if (alive()) applyOverview(next)
+        const next = await runStream((prog) => {
+          if (alive() && selectedSlug.value === slug) pushProgress.value = prog
+        }, controller.signal)
+        if (alive() && selectedSlug.value === slug) applyOverview(next, true, false)
         return next
+      } catch (err) {
+        if (!alive() || isAbort(err)) return null
+        const fresh = await storeApi.getOverview(owner, repo).catch(() => null)
+        if (fresh && alive() && selectedSlug.value === slug) applyOverview(fresh, false, false)
+        throw err
       } finally {
+        if (pushController === controller) pushController = null
         if (alive()) pushProgress.value = null
       }
     })
+  }
+
+  function attachPush(
+    owner: string,
+    repo: string,
+    status: StorePushStatus,
+  ): Promise<StoreOverview | null> {
+    return streamPush(owner, repo, pushStatusToProgress(status), (onProgress, signal) =>
+      storeApi.watchPush(owner, repo, onProgress, signal),
+    )
+  }
+
+  async function pushDraft(): Promise<StoreOverview | null> {
+    const repo = selectedRepo.value
+    if (!repo) return null
+    return streamPush(repo.owner, repo.repo, { stage: 'syncing' }, (onProgress, signal) =>
+      storeApi.pushDraft(repo.owner, repo.repo, onProgress, signal),
+    )
   }
 
   async function removeVersion(bundleId: string, cdHash: string): Promise<StoreOverview | null> {

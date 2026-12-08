@@ -74,7 +74,9 @@ const hasDiff = computed(() => {
   return Boolean(
     diff.added?.length ||
     diff.removed?.length ||
+    diff.tagsAdded?.length ||
     diff.tagsUpdated?.length ||
+    diff.tagsRemoved?.length ||
     diff.appsUpdated?.length,
   )
 })

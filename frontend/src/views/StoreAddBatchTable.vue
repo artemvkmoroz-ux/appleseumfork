@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { compareIsoTimestamps, compareVersionStrings } from '../api/storeSort.ts'
 import { tagColorClass } from '../api/tagColors.ts'
 import type { Tag } from '../api/types.ts'
 import DataTable from '../components/DataTable.vue'
@@ -159,10 +160,15 @@ const sortedBatch = computed(() => {
   }
   const dir = batchDirection.value === 'asc' ? 1 : -1
   return [...filteredBatch.value].sort((a, b) => {
+    if (batchSort.value === 'version') {
+      return (
+        compareIsoTimestamps(itemReleasedAt(a), itemReleasedAt(b), dir) ||
+        compareVersionStrings(itemVersionLabel(a), itemVersionLabel(b)) * dir ||
+        a.key.localeCompare(b.key) * dir
+      )
+    }
     let cmp = 0
-    if (batchSort.value === 'version') cmp = itemVersionLabel(a).localeCompare(itemVersionLabel(b))
-    else if (batchSort.value === 'tags')
-      cmp = effectiveTagsLabel(a).localeCompare(effectiveTagsLabel(b))
+    if (batchSort.value === 'tags') cmp = effectiveTagsLabel(a).localeCompare(effectiveTagsLabel(b))
     else if (batchSort.value === 'size') cmp = a.size - b.size
     else if (batchSort.value === 'status')
       cmp = itemStatusLabel(a).localeCompare(itemStatusLabel(b))

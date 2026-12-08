@@ -209,6 +209,9 @@ func (a *App) HttpErrorLog() *log.Logger { return a.debug.HttpErrorLog() }
 func (a *App) BeginShutdown() {
 	a.api.BeginShutdown()
 	a.registry.BeginShutdown()
+	if a.storeAdmin != nil {
+		a.storeAdmin.BeginShutdown()
+	}
 }
 
 // Close waits for accepted requests, stops every workspace and releases the data directory.

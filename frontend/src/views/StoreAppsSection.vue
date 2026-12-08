@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import type { PageDirection } from '../api/pagination.ts'
 import { storeIconUrl } from '../api/storeAdmin.ts'
+import { compareIsoTimestamps, compareVersionStrings } from '../api/storeSort.ts'
 import { tagColorClass } from '../api/tagColors.ts'
 import type { App, StoreAppUpdateRequest, StoreOverview, Tag } from '../api/types.ts'
 import { usePageSizing } from '../composables/usePageSizing.ts'
@@ -126,9 +127,15 @@ const filtered = computed(() => {
 const sorted = computed(() => {
   const dir = direction.value === 'asc' ? 1 : -1
   return [...filtered.value].sort((a, b) => {
+    if (sort.value === 'versions') {
+      return (
+        compareIsoTimestamps(latestReleasedAt(a), latestReleasedAt(b), dir) ||
+        compareVersionStrings(latestVersionLabel(a), latestVersionLabel(b)) * dir ||
+        a.bundleId.localeCompare(b.bundleId) * dir
+      )
+    }
     let cmp = 0
     if (sort.value === 'tags') cmp = appTagsSortKey(a).localeCompare(appTagsSortKey(b))
-    else if (sort.value === 'versions') cmp = a.versions.length - b.versions.length
     else if (sort.value === 'status') cmp = Number(hasDraftVersion(b)) - Number(hasDraftVersion(a))
     else cmp = a.name.localeCompare(b.name)
     return (cmp || a.bundleId.localeCompare(b.bundleId)) * dir

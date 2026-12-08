@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import type { PageDirection } from '../api/pagination.ts'
 import { storeIconUrl } from '../api/storeAdmin.ts'
+import { compareIsoTimestamps, compareVersionStrings } from '../api/storeSort.ts'
 import { tagColorClass } from '../api/tagColors.ts'
 import type { App, StoreAppUpdateRequest, StoreOverview, Tag, Version } from '../api/types.ts'
 import { usePageSizing } from '../composables/usePageSizing.ts'
@@ -146,14 +147,18 @@ const filtered = computed(() => {
 })
 
 const sorted = computed(() => {
-  if (sort.value === 'version' && direction.value === 'desc') return filtered.value
-  if (sort.value === 'version' && direction.value === 'asc') return [...filtered.value].reverse()
   const dir = direction.value === 'asc' ? 1 : -1
   return [...filtered.value].sort((a, b) => {
+    if (sort.value === 'version' || sort.value === 'releasedAt') {
+      return (
+        compareIsoTimestamps(a.releasedAt, b.releasedAt, dir) ||
+        compareVersionStrings(a.version, b.version) * dir ||
+        compareVersionStrings(a.build, b.build) * dir ||
+        a.cdHash.localeCompare(b.cdHash) * dir
+      )
+    }
     let cmp = 0
     if (sort.value === 'size') cmp = a.file.size - b.file.size
-    else if (sort.value === 'releasedAt')
-      cmp = (a.releasedAt || '').localeCompare(b.releasedAt || '')
     else if (sort.value === 'minOs')
       cmp = (a.minOs || '').localeCompare(b.minOs || '', undefined, { numeric: true })
     else if (sort.value === 'cdHash') cmp = a.cdHash.localeCompare(b.cdHash)

@@ -493,7 +493,7 @@ func (d *Db) ReadyPackages(ctx context.Context, scope Scope, search string, limi
 	query := "SELECT id,app_id,name,shown_version,minimum_os,released_at,size,created_at," +
 		scope.packageIconSql("ready_packages") + " " +
 		"FROM ready_packages " + where +
-		" ORDER BY name COLLATE APP_TEXT, " + versionOrderSql + " LIMIT ?"
+		" ORDER BY created_at DESC, id DESC LIMIT ?"
 	return collect(ctx, d.conn, func(row scanner) (wire.LibraryItem, error) {
 		var item wire.LibraryItem
 		err := row.Scan(

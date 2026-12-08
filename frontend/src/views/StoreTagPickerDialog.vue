@@ -39,7 +39,6 @@ watch(
 )
 
 const columns = computed<TableColumn[]>(() => [
-  { key: '_pick', label: '', sortable: false, class: 'check-col' },
   { key: 'name', label: t.value.storeColTagName, class: 'picker-tag-name' },
   { key: 'weight', label: t.value.storeColTagWeight, class: 'picker-tag-weight' },
   { key: 'apps', label: t.value.storeColApps, class: 'picker-tag-apps' },
@@ -103,7 +102,6 @@ watch(query, () => {
 })
 
 function changeSort(key: string) {
-  if (key === '_pick') return
   direction.value = sort.value === key && direction.value === 'asc' ? 'desc' : 'asc'
   sort.value = key
   pageIndex.value = 0
@@ -141,11 +139,22 @@ function changePageSize(size: number) {
   pageIndex.value = 0
 }
 
-function formatPreview(items: string[] | undefined, maxItems: number): string {
-  if (!items?.length) return t.value.noValue
-  const head = items.slice(0, maxItems).join(', ')
-  return items.length > maxItems
-    ? `${head} ${t.value.storePreviewMore(items.length - maxItems)}`
+function formatAppsPreview(tagId: string): string {
+  const attached = tagApps(tagId)
+  const count = t.value.itemCount(attached.length)
+  if (!attached.length) return count
+  const names = attached.map((app) => app.name || app.bundleId)
+  const head = names.slice(0, maxAppsPreview).join(', ')
+  return names.length > maxAppsPreview
+    ? `${count}: ${head} ${t.value.storePreviewMore(names.length - maxAppsPreview)}`
+    : `${count}: ${head}`
+}
+
+function formatAliasesPreview(aliases: string[] | undefined): string {
+  if (!aliases?.length) return t.value.noValue
+  const head = aliases.slice(0, maxAliasesPreview).join(', ')
+  return aliases.length > maxAliasesPreview
+    ? `${head} ${t.value.storePreviewMore(aliases.length - maxAliasesPreview)}`
     : head
 }
 
@@ -165,6 +174,7 @@ function submit() {
         :columns="columns"
         :sort="sort"
         :direction="direction"
+        dense
         :selection="{
           checked: allFilteredSelected,
           partial: someFilteredSelected,
@@ -211,26 +221,17 @@ function submit() {
                 {{ t.storeColTagWeight }}: {{ tag.weight ?? 0 }} ·
                 {{ t.itemCount(tagApps(tag.id).length) }}
                 <template v-if="tag.aliases?.length">
-                  ({{ formatPreview(tag.aliases, maxAliasesPreview) }})
+                  ({{ formatAliasesPreview(tag.aliases) }})
                 </template>
               </span>
             </div>
           </td>
           <td class="detail-cell tabular picker-tag-weight">{{ tag.weight ?? 0 }}</td>
-          <td class="detail-cell picker-tag-apps">
-            {{ t.itemCount(tagApps(tag.id).length) }}
-            <template v-if="tagApps(tag.id).length">
-              :
-              {{
-                formatPreview(
-                  tagApps(tag.id).map((app) => app.name || app.bundleId),
-                  maxAppsPreview,
-                )
-              }}
-            </template>
+          <td class="detail-cell picker-tag-apps" :title="formatAppsPreview(tag.id)">
+            {{ formatAppsPreview(tag.id) }}
           </td>
-          <td class="detail-cell picker-tag-aliases">
-            {{ formatPreview(tag.aliases, maxAliasesPreview) }}
+          <td class="detail-cell picker-tag-aliases" :title="formatAliasesPreview(tag.aliases)">
+            {{ formatAliasesPreview(tag.aliases) }}
           </td>
         </TableRow>
       </DataTable>
@@ -251,7 +252,7 @@ function submit() {
 
     <Modal v-if="menu" :title="t.more" @close="menu = false">
       <ListMenu
-        :columns="columns.slice(1)"
+        :columns="columns"
         :sort="sort"
         :direction="direction"
         error=""
@@ -273,17 +274,26 @@ function submit() {
   flex-direction: column;
   gap: var(--s3);
 }
+.picker-dialog :deep(td) {
+  vertical-align: middle;
+}
 .picker-dialog :deep(th.picker-tag-name) {
-  width: 28%;
+  width: 24%;
 }
 .picker-dialog :deep(th.picker-tag-weight) {
-  width: 12%;
+  width: 10%;
 }
 .picker-dialog :deep(th.picker-tag-apps) {
-  width: 30%;
+  width: 38%;
 }
 .picker-dialog :deep(th.picker-tag-aliases) {
-  width: 24%;
+  width: 22%;
+}
+.picker-tag-apps,
+.picker-tag-aliases {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tabular {
   font-variant-numeric: tabular-nums;

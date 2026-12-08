@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -439,7 +440,26 @@ func TestReleaseOpsDedupUpsertRemoveAndGroups(t *testing.T) {
 	if !strings.HasPrefix(sums, repeatHex("bb", sha256HexLen)+"  app.ipa\n") {
 		t.Fatalf("unexpected SHA256SUMS:\n%s", sums)
 	}
-	notes := FormatReleaseNotes(idx, ReleaseDiff{
+	removedTagId := NewTagId()
+	latestIdx := &Index{
+		Version:   FormatVersion,
+		ReleaseId: "2026-12-03-001",
+		Tags: []Tag{
+			{Id: tag1.Id, Name: "Example"},
+			{Id: removedTagId, Name: "LegacyTag"},
+		},
+		Apps: []App{
+			{
+				BundleId: "com.example.app",
+				Tags:     []string{removedTagId},
+			},
+			{
+				BundleId: "com.example.other",
+				Tags:     []string{tag1.Id},
+			},
+		},
+	}
+	notes := FormatReleaseNotes(idx, latestIdx, ReleaseDiff{
 		Added: []VersionRef{
 			{BundleId: "ru.autoins.rsa", Version: "2.6", Build: "2088"},
 			{BundleId: "com.example.other", Version: "1.0", Build: "1"},
@@ -447,21 +467,26 @@ func TestReleaseOpsDedupUpsertRemoveAndGroups(t *testing.T) {
 			{BundleId: "ru.autoins.rsa", Version: "2.4.4", Build: "1535"},
 		},
 		Removed:     []VersionRef{{BundleId: "com.example.app", Version: "2.0", Build: "20"}},
+		TagsAdded:   []string{"New Tag"},
 		TagsUpdated: []string{"Example Renamed"},
-		AppsUpdated: []string{"com.example.other"},
+		TagsRemoved: []string{"Old Tag", "Ancient Tag"},
+		AppsUpdated: []string{"com.example.other", "com.example.plain"},
 	})
 	for _, want := range []string{
 		"Release `2026-12-04-001` — 1 app (1 version total).",
-		"### Added",
+		"### Apps added — 3 apps (4 versions)",
 		"- [Example Renamed]: `com.example.other` v1.0 (`1`)",
 		"- `com.example.plain` v3.0\n",
 		"- `ru.autoins.rsa` v2.4.4 (`1535`); v2.6 (`2088`)\n",
-		"### Removed",
-		"- `com.example.app` v2.0 (`20`)",
-		"### Tags updated",
+		"### Apps updated — 2 apps\n- [Example Renamed]: `com.example.other`\n- `com.example.plain`\n",
+		"### Apps removed — 1 app (1 version)\n- [LegacyTag]: `com.example.app` v2.0 (`20`)",
+		"### Tags added — 1 tag",
+		"- New Tag",
+		"### Tags updated — 1 tag",
 		"- Example Renamed",
-		"### Apps updated",
-		"- `com.example.other`",
+		"### Tags removed — 2 tags",
+		"- Ancient Tag",
+		"- Old Tag",
 	} {
 		if !strings.Contains(notes, want) {
 			t.Fatalf("missing %q in release notes:\n%s", want, notes)
@@ -568,7 +593,7 @@ func TestFormatReleaseNotesSorting(t *testing.T) {
 		},
 	}
 
-	notes := FormatReleaseNotes(idx, ReleaseDiff{
+	notes := FormatReleaseNotes(idx, nil, ReleaseDiff{
 		Added: []VersionRef{
 			{BundleId: "ru.rutube.main", Version: "46.6", Build: "46.6.8"},
 			{BundleId: "ru.rshb.dbo", Version: "22.10.2", Build: "22.10.2"},
@@ -577,21 +602,104 @@ func TestFormatReleaseNotesSorting(t *testing.T) {
 			{BundleId: "ru.autoins.rsa", Version: "2.4.4", Build: "1535"},
 			{BundleId: "com.zeta.app", Version: "1.0", Build: "1"},
 		},
-		TagsUpdated: []string{"РСХБ", "alpha"},
+		TagsAdded:   []string{"РСХБ", "alpha"},
+		TagsUpdated: []string{"Банк"},
 	})
 
 	want := "Release `2026-12-05-001` — 5 apps (6 versions total).\n" +
-		"\n### Added\n" +
+		"\n### Apps added — 5 apps (6 versions)\n" +
 		"- [alpha]: `com.zeta.app` v1.0 (`1`)\n" +
 		"- [РСХБ]: `ru.autoins.rsa` v2.4.4 (`1535`); v2.6 (`2088`)\n" +
 		"- [РСХБ, Банк]: `ru.rshb.dbo` v22.10.2\n" +
 		"- `ru.ideast.GazpromAZS-iOS` v7.11.0 (`6`)\n" +
 		"- `ru.rutube.main` v46.6 (`46.6.8`)\n" +
-		"\n### Tags updated\n" +
+		"\n### Tags added — 2 tags\n" +
 		"- alpha\n" +
-		"- РСХБ\n"
+		"- РСХБ\n" +
+		"\n### Tags updated — 1 tag\n" +
+		"- Банк\n"
 	if notes != want {
 		t.Fatalf("unexpected release notes order:\ngot:\n%s\nwant:\n%s", notes, want)
+	}
+}
+
+func TestComputeDiff(t *testing.T) {
+	tagKeep := NewTagId()
+	tagEdit := NewTagId()
+	tagDrop := NewTagId()
+	tagNew := NewTagId()
+
+	verKeep := Version{
+		Version: "1.0.0",
+		Build:   "10",
+		CdHash:  repeatHex("a1", cdHashHexLen),
+		File:    AssetFile{Path: "2026-12-01-001/keep.ipa", Size: 1_000, Sha256: repeatHex("11", sha256HexLen)},
+	}
+	verRemoved := Version{
+		Version: "0.9.0",
+		Build:   "9",
+		CdHash:  repeatHex("b2", cdHashHexLen),
+		File:    AssetFile{Path: "2026-12-01-001/old.ipa", Size: 1_000, Sha256: repeatHex("22", sha256HexLen)},
+	}
+	verAdded := Version{
+		Version: "2.0.0",
+		Build:   "20",
+		CdHash:  repeatHex("c3", cdHashHexLen),
+		File:    AssetFile{Path: "2026-12-08-001/new.ipa", Size: 1_000, Sha256: repeatHex("33", sha256HexLen)},
+	}
+
+	latest := Index{
+		Version:   FormatVersion,
+		ReleaseId: "2026-12-01-001",
+		Tags: []Tag{
+			{Id: tagKeep, Name: "Keep", Color: TagColorBlue},
+			{Id: tagEdit, Name: "Before", Color: TagColorGreen},
+			{Id: tagDrop, Name: "Drop", Color: TagColorRed},
+		},
+		Apps: []App{
+			{BundleId: "com.example.keep", Name: "Keep App", Tags: []string{tagKeep}, Versions: []Version{verKeep}},
+			{BundleId: "com.example.gone", Name: "Gone App", Tags: []string{tagDrop}, Versions: []Version{verRemoved}},
+		},
+	}
+
+	// Initial release (latest == nil) lists every version and tag as added.
+	initDiff := ComputeDiff(nil, latest)
+	if len(initDiff.Added) != 2 || len(initDiff.TagsAdded) != 3 || len(initDiff.Removed) != 0 || len(initDiff.AppsUpdated) != 0 {
+		t.Fatalf("unexpected initial ComputeDiff: %+v", initDiff)
+	}
+
+	// Identical active index with changed ReleaseId or retagged File.Path yields empty diff.
+	reverted := latest.Clone()
+	reverted.ReleaseId = "2026-12-08-001"
+	if d := ComputeDiff(&latest, reverted); !d.IsEmpty() {
+		t.Fatalf("expected empty diff when active matches latest, got %+v", d)
+	}
+
+	// Full delta: added version, removed version, app meta update, and tag added/updated/removed.
+	active := Index{
+		Version:   FormatVersion,
+		ReleaseId: "2026-12-08-001",
+		Tags: []Tag{
+			{Id: tagKeep, Name: "Keep", Color: TagColorBlue},
+			{Id: tagEdit, Name: "After", Color: TagColorGreen},
+			{Id: tagNew, Name: "NewTag", Color: TagColorAmber},
+		},
+		Apps: []App{
+			{BundleId: "com.example.keep", Name: "Keep Renamed", Tags: []string{tagKeep, tagNew}, Versions: []Version{verKeep, verAdded}},
+		},
+	}
+	diff := ComputeDiff(&latest, active)
+	if len(diff.Added) != 1 || diff.Added[0].BundleId != "com.example.keep" || diff.Added[0].Version != "2.0.0" {
+		t.Fatalf("unexpected Added: %+v", diff.Added)
+	}
+	if len(diff.Removed) != 1 || diff.Removed[0].BundleId != "com.example.gone" || diff.Removed[0].Version != "0.9.0" {
+		t.Fatalf("unexpected Removed: %+v", diff.Removed)
+	}
+	if !slices.Equal(diff.AppsUpdated, []string{"com.example.keep"}) {
+		t.Fatalf("unexpected AppsUpdated: %v", diff.AppsUpdated)
+	}
+	if !slices.Equal(diff.TagsAdded, []string{"NewTag"}) || !slices.Equal(diff.TagsUpdated, []string{"After"}) || !slices.Equal(diff.TagsRemoved, []string{"Drop"}) {
+		t.Fatalf("unexpected tag diffs: added=%v updated=%v removed=%v", diff.TagsAdded, diff.TagsUpdated, diff.TagsRemoved)
 	}
 }
 

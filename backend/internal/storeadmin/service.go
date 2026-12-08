@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -50,9 +49,15 @@ type Service struct {
 	now       func() time.Time
 	inspectFn InspectIpaFunc
 
-	mu    sync.Mutex
-	locks map[string]*repoMutex
-	dbs   map[string]*db.StoreAdminDb
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu     sync.Mutex
+	closed bool
+	locks  map[string]*repoMutex
+	dbs    map[string]*db.StoreAdminDb
+	pushes map[string]*pushJob
 }
 
 // New creates a store administration service and ensures the default store workspace exists.
@@ -73,6 +78,7 @@ func New(cfg Config) (*Service, error) {
 	if inspectFn == nil {
 		inspectFn = defInspectIpa
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		cfg:       cfg,
 		localKey:  bytes.Clone(cfg.LocalKey),
@@ -81,8 +87,11 @@ func New(cfg Config) (*Service, error) {
 		gh:        newGithubClient(cfg.ApiBaseUrl, cfg.HttpClient),
 		now:       now,
 		inspectFn: inspectFn,
+		ctx:       ctx,
+		cancel:    cancel,
 		locks:     make(map[string]*repoMutex),
 		dbs:       make(map[string]*db.StoreAdminDb),
+		pushes:    make(map[string]*pushJob),
 	}
 	if _, err := s.openCreateDb(defOwner, defRepo); err != nil {
 		_ = s.Close()
@@ -91,8 +100,21 @@ func New(cfg Config) (*Service, error) {
 	return s, nil
 }
 
-// Close closes all open store databases and wipes the in-memory encryption key copy.
+// BeginShutdown stops accepting new background pushes and cancels any active push jobs.
+func (s *Service) BeginShutdown() {
+	s.mu.Lock()
+	s.closed = true
+	cancel := s.cancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// Close cancels active background pushes, waits for them to finish, closes all open store databases, and wipes the in-memory encryption key copy.
 func (s *Service) Close() error {
+	s.BeginShutdown()
+	s.wg.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var errs []error
@@ -164,8 +186,11 @@ func (s *Service) AddStore(ctx context.Context, owner, repo string) (wire.StoreO
 		rawlog.Log("store-admin add store error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
-	lk := s.repoLock(owner + "/" + repo)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(owner + "/" + repo)
+	if err != nil {
+		rawlog.Log("store-admin add store error=%s", faultOrError(err))
+		return wire.StoreOverview{}, err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -189,8 +214,11 @@ func (s *Service) RemoveStore(owner, repo string) error {
 		return err
 	}
 	slug := owner + "/" + repo
-	lk := s.repoLock(slug)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(slug)
+	if err != nil {
+		rawlog.Log("store-admin remove store error=%s", faultOrError(err))
+		return err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -201,9 +229,10 @@ func (s *Service) RemoveStore(owner, repo string) error {
 		delete(s.dbs, slug)
 	}
 	delete(s.locks, slug)
+	delete(s.pushes, slug)
 	s.mu.Unlock()
 
-	err := db.DeleteStoreAdminDir(s.cfg.DataDir, owner, repo)
+	err = db.DeleteStoreAdminDir(s.cfg.DataDir, owner, repo)
 	rawlog.Log("store-admin remove store error=%s", faultOrError(err))
 	return err
 }
@@ -241,6 +270,10 @@ func (s *Service) SetToken(ctx context.Context, owner, repo, rawToken string) (w
 		return wire.StoreTokenCheckResult{}, err
 	}
 	slug := owner + "/" + repo
+	if err := s.requireNotPushing(slug); err != nil {
+		rawlog.Log("store-admin set token error=%s", faultOrError(err))
+		return wire.StoreTokenCheckResult{}, err
+	}
 	lk := s.repoLock(slug)
 	lk.rw.RLock()
 	if _, err := s.openExistingDb(owner, repo); err != nil {
@@ -261,7 +294,11 @@ func (s *Service) SetToken(ctx context.Context, owner, repo, rawToken string) (w
 		return wire.StoreTokenCheckResult{}, err
 	}
 
-	lk.mut.Lock()
+	lk, err = s.lockMutation(slug)
+	if err != nil {
+		rawlog.Log("store-admin set token error=%s", faultOrError(err))
+		return wire.StoreTokenCheckResult{}, err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -285,8 +322,11 @@ func (s *Service) DeleteToken(ctx context.Context, owner, repo string) error {
 	if err := validateRepo(owner, repo); err != nil {
 		return err
 	}
-	lk := s.repoLock(owner + "/" + repo)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(owner + "/" + repo)
+	if err != nil {
+		rawlog.Log("store-admin delete token error=%s", faultOrError(err))
+		return err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -372,13 +412,11 @@ func (s *Service) overviewLocked(ctx context.Context, storeDb *db.StoreAdminDb, 
 		if err != nil {
 			return wire.StoreOverview{}, err
 		}
-		idxPtr = &parsed
-		if len(st.DiffJson) > 0 {
-			if err := json.Unmarshal(st.DiffJson, &diff); err != nil {
-				return wire.StoreOverview{}, err
-			}
+		latestIdx, err := decodeOptionalIndex(st.LatestIndexYaml)
+		if err != nil {
+			return wire.StoreOverview{}, err
 		}
-		releaseNotes = storeindex.FormatReleaseNotes(parsed, diff)
+		idxPtr = &parsed
 		if draftReleaseId == "" && st.LocalDirty && parsed.ReleaseId != "" && parsed.ReleaseId != st.LatestTag {
 			draftReleaseId = parsed.ReleaseId
 		}
@@ -398,6 +436,23 @@ func (s *Service) overviewLocked(ctx context.Context, storeDb *db.StoreAdminDb, 
 				}
 			}
 		}
+		if latestIdx != nil || st.LatestTag == "" {
+			diff = storeindex.ComputeDiff(latestIdx, parsed)
+		} else {
+			for _, app := range parsed.Apps {
+				for _, ver := range app.Versions {
+					if (remotePrefix != "" && strings.HasPrefix(ver.File.Path, remotePrefix)) ||
+						(localPrefix != "" && strings.HasPrefix(ver.File.Path, localPrefix)) {
+						diff.Added = append(diff.Added, storeindex.VersionRef{
+							BundleId: app.BundleId,
+							Version:  ver.Version,
+							Build:    ver.Build,
+						})
+					}
+				}
+			}
+		}
+		releaseNotes = storeindex.FormatReleaseNotes(parsed, latestIdx, diff)
 	}
 
 	draftUrl := ""
@@ -431,6 +486,7 @@ func (s *Service) overviewLocked(ctx context.Context, storeDb *db.StoreAdminDb, 
 		Diff:              diff,
 		Index:             idxPtr,
 		DraftVersionPaths: draftPaths,
+		Push:              s.pushStatus(owner + "/" + repo),
 	}, nil
 }
 
@@ -464,6 +520,17 @@ func (s *Service) resolveToken(st db.StoreAdminState, owner, repo string) (strin
 		return s.cfg.EnvToken, wire.StoreTokenEnv
 	}
 	return "", wire.StoreTokenNone
+}
+
+func decodeOptionalIndex(raw []byte) (*storeindex.Index, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	parsed, err := storeindex.DecodeYaml(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
 }
 
 func (s *Service) currentIndexOrEmpty(st db.StoreAdminState, owner, repo string) (storeindex.Index, error) {

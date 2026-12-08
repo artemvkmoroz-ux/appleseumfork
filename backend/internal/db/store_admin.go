@@ -17,24 +17,24 @@ import (
 const (
 	storeAdminDirName    = "store-admin"
 	storeAdminDbFilename = "store.db"
-	storeAdminSchemaVer  = 1
+	storeAdminSchemaVer  = 2
 )
 
 // StoreAdminState holds persisted metadata and sealed credentials for one managed store repository.
 type StoreAdminState struct {
-	Owner          string
-	Repo           string
-	SealedToken    []byte
-	DraftReleaseId int64
-	DraftTag       string
-	DraftUrl       string
-	LatestTag      string
-	LatestUrl      string
-	IndexYaml      []byte
-	DiffJson       []byte
-	SyncedAt       string
-	LocalDirty     bool
-	PendingJson    []byte
+	Owner           string
+	Repo            string
+	SealedToken     []byte
+	DraftReleaseId  int64
+	DraftTag        string
+	DraftUrl        string
+	LatestTag       string
+	LatestUrl       string
+	IndexYaml       []byte
+	LatestIndexYaml []byte
+	SyncedAt        string
+	LocalDirty      bool
+	PendingJson     []byte
 }
 
 // StoreVersionMeta caches app-level metadata per (bundleId, cdHash) for version removal fallback.
@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS store_meta (
  latest_tag TEXT NOT NULL DEFAULT '',
  latest_url TEXT NOT NULL DEFAULT '',
  index_yaml BLOB,
- diff_json BLOB,
+ latest_index_yaml BLOB,
  synced_at TEXT NOT NULL DEFAULT '',
  local_dirty INTEGER NOT NULL DEFAULT 0,
  pending_json BLOB
@@ -163,8 +163,16 @@ CREATE TABLE IF NOT EXISTS version_meta (
  icon TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(bundle_id,cd_hash)
 );
-PRAGMA user_version = 1;`
+PRAGMA user_version = 2;`
 		if _, err := tx.ExecContext(ctx, schema); err != nil {
+			return err
+		}
+	} else if version == 1 {
+		const migrate = `
+ALTER TABLE store_meta ADD COLUMN latest_index_yaml BLOB;
+ALTER TABLE store_meta DROP COLUMN diff_json;
+PRAGMA user_version = 2;`
+		if _, err := tx.ExecContext(ctx, migrate); err != nil {
 			return err
 		}
 	}
@@ -182,8 +190,8 @@ func (d *StoreAdminDb) LoadState(ctx context.Context) (StoreAdminState, error) {
 	var st StoreAdminState
 	var dirty int
 	err := d.conn.QueryRowContext(ctx,
-		`SELECT owner,repo,sealed_token,draft_release_id,draft_tag,draft_url,latest_tag,latest_url,index_yaml,diff_json,synced_at,local_dirty,pending_json FROM store_meta WHERE id=1`,
-	).Scan(&st.Owner, &st.Repo, &st.SealedToken, &st.DraftReleaseId, &st.DraftTag, &st.DraftUrl, &st.LatestTag, &st.LatestUrl, &st.IndexYaml, &st.DiffJson, &st.SyncedAt, &dirty, &st.PendingJson)
+		`SELECT owner,repo,sealed_token,draft_release_id,draft_tag,draft_url,latest_tag,latest_url,index_yaml,latest_index_yaml,synced_at,local_dirty,pending_json FROM store_meta WHERE id=1`,
+	).Scan(&st.Owner, &st.Repo, &st.SealedToken, &st.DraftReleaseId, &st.DraftTag, &st.DraftUrl, &st.LatestTag, &st.LatestUrl, &st.IndexYaml, &st.LatestIndexYaml, &st.SyncedAt, &dirty, &st.PendingJson)
 	st.LocalDirty = dirty != 0
 	return st, err
 }
@@ -200,12 +208,18 @@ func (d *StoreAdminDb) DeleteToken(ctx context.Context) error {
 	return err
 }
 
-// SaveSyncState updates the synced GitHub release pointers, cached index.yaml, and draft diff, clearing local staging flags.
-func (d *StoreAdminDb) SaveSyncState(ctx context.Context, draftReleaseId int64, draftTag, draftUrl, latestTag, latestUrl string, indexYaml, diffJson []byte, syncedAt string) error {
+// SaveSyncState updates the synced GitHub release pointers, cached index.yaml, and latest release index.yaml, clearing local staging flags.
+func (d *StoreAdminDb) SaveSyncState(ctx context.Context, draftReleaseId int64, draftTag, draftUrl, latestTag, latestUrl string, indexYaml, latestIndexYaml []byte, syncedAt string) error {
 	_, err := d.conn.ExecContext(ctx,
-		`UPDATE store_meta SET draft_release_id=?,draft_tag=?,draft_url=?,latest_tag=?,latest_url=?,index_yaml=?,diff_json=?,synced_at=?,local_dirty=0,pending_json=NULL WHERE id=1`,
-		draftReleaseId, draftTag, draftUrl, latestTag, latestUrl, indexYaml, diffJson, syncedAt,
+		`UPDATE store_meta SET draft_release_id=?,draft_tag=?,draft_url=?,latest_tag=?,latest_url=?,index_yaml=?,latest_index_yaml=?,synced_at=?,local_dirty=0,pending_json=NULL WHERE id=1`,
+		draftReleaseId, draftTag, draftUrl, latestTag, latestUrl, indexYaml, latestIndexYaml, syncedAt,
 	)
+	return err
+}
+
+// SaveLatestIndex caches the last published release's index.yaml without touching local working state.
+func (d *StoreAdminDb) SaveLatestIndex(ctx context.Context, latestIndexYaml []byte) error {
+	_, err := d.conn.ExecContext(ctx, `UPDATE store_meta SET latest_index_yaml=? WHERE id=1`, latestIndexYaml)
 	return err
 }
 
@@ -218,15 +232,15 @@ func (d *StoreAdminDb) SaveDraftPointer(ctx context.Context, draftReleaseId int6
 	return err
 }
 
-// SaveLocalState stores local staged edits to index.yaml, diff, and pending asset operations without touching remote sync pointers.
-func (d *StoreAdminDb) SaveLocalState(ctx context.Context, indexYaml, diffJson, pendingJson []byte, dirty bool) error {
+// SaveLocalState stores local staged edits to index.yaml and pending asset operations without touching remote sync pointers.
+func (d *StoreAdminDb) SaveLocalState(ctx context.Context, indexYaml, pendingJson []byte, dirty bool) error {
 	dirtyInt := 0
 	if dirty {
 		dirtyInt = 1
 	}
 	_, err := d.conn.ExecContext(ctx,
-		`UPDATE store_meta SET index_yaml=?,diff_json=?,pending_json=?,local_dirty=? WHERE id=1`,
-		indexYaml, diffJson, pendingJson, dirtyInt,
+		`UPDATE store_meta SET index_yaml=?,pending_json=?,local_dirty=? WHERE id=1`,
+		indexYaml, pendingJson, dirtyInt,
 	)
 	return err
 }

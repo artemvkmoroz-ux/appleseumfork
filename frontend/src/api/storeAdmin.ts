@@ -109,6 +109,24 @@ export async function pushDraft(
   return readStoreAddStream(response.headers as Record<string, unknown>, response.data, onProgress)
 }
 
+export async function watchPush(
+  owner: string,
+  repo: string,
+  onProgress?: (progress: StoreIpaProgress) => void,
+  signal?: AbortSignal,
+): Promise<StoreOverview> {
+  const response = await request<ReadableStream<Uint8Array>>(
+    'GET',
+    storeBase(owner, repo) + '/push',
+    {
+      signal,
+      responseType: 'stream',
+      headers: { Accept: 'application/x-ndjson' },
+    },
+  )
+  return readStoreAddStream(response.headers as Record<string, unknown>, response.data, onProgress)
+}
+
 export function checkLibraryIpa(
   owner: string,
   repo: string,

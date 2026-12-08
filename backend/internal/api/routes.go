@@ -150,6 +150,7 @@ func (a *Server) table() []route {
 			route{"DELETE /api/store-admin/stores/{owner}/{repo}/tags/{id}", Action, reader, noKey, out(http.StatusOK, a.storeAdminDeleteTag)},
 			route{"PUT /api/store-admin/stores/{owner}/{repo}/apps/{bundleId}", Action, reader, noKey, in(http.StatusOK, a.storeAdminUpdateApp)},
 			route{"POST /api/store-admin/stores/{owner}/{repo}/push", Action, reader, noKey, raw(a.storeAdminPushDraft, nil, wire.StoreOverview{}, wire.StoreAddEvent{})},
+			route{"GET /api/store-admin/stores/{owner}/{repo}/push", Read, reader, noKey, raw(a.storeAdminWatchPush, nil, wire.StoreOverview{}, wire.StoreAddEvent{})},
 			route{"POST /api/store-admin/stores/{owner}/{repo}/publish", Action, reader, noKey, out(http.StatusOK, a.storeAdminPublish)},
 		)
 	}

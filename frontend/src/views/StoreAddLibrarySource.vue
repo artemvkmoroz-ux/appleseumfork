@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { apiErrorCode, isAbort } from '../api/errors.ts'
 import { listReadyLibraryItems } from '../api/storeAdmin.ts'
+import { compareIsoTimestamps, compareVersionStrings } from '../api/storeSort.ts'
 import type { LibraryItem } from '../api/types.ts'
 import AppCell from '../components/AppCell.vue'
 import DataTable from '../components/DataTable.vue'
@@ -14,7 +15,7 @@ import TableToolbar from '../components/TableToolbar.vue'
 import type { TableColumn } from '../components/table.ts'
 import { useClientPagination } from '../composables/useClientPagination.ts'
 import { usePageSizing } from '../composables/usePageSizing.ts'
-import { bytes, purchaseDate } from '../i18n/format.ts'
+import { bytes, date, purchaseDate } from '../i18n/format.ts'
 import { errorText, t } from '../i18n/index.ts'
 
 const libraryDebounceMs = 300
@@ -29,8 +30,8 @@ const libraryQuery = ref('')
 const libraryItems = ref<LibraryItem[]>([])
 const loadingLibrary = ref(false)
 const libraryError = ref('')
-const librarySort = ref('name')
-const libraryDirection = ref<'asc' | 'desc'>('asc')
+const librarySort = ref('createdAt')
+const libraryDirection = ref<'asc' | 'desc'>('desc')
 const libraryMenu = ref(false)
 const { limit: libraryLimit, choosePageSize: chooseLibraryPageSize } = usePageSizing(
   () => 'storeAddLibrary',
@@ -41,15 +42,25 @@ const libraryColumns = computed<TableColumn[]>(() => [
   { key: 'name', label: t.value.storeLibraryColApp, class: 'lib-col-app' },
   { key: 'version', label: t.value.storeColVersion, class: 'lib-col-version' },
   { key: 'size', label: t.value.storeColSize, class: 'lib-col-size' },
+  { key: 'createdAt', label: t.value.date, class: 'lib-col-added' },
 ])
 const librarySortColumns = computed(() => libraryColumns.value.slice(1))
 
 const sortedLibrary = computed(() => {
   const dir = libraryDirection.value === 'asc' ? 1 : -1
   return [...libraryItems.value].sort((a, b) => {
+    if (librarySort.value === 'version') {
+      return (
+        compareIsoTimestamps(a.releasedAt, b.releasedAt, dir) ||
+        compareVersionStrings(a.version, b.version) * dir ||
+        a.id.localeCompare(b.id) * dir
+      )
+    }
+    if (librarySort.value === 'createdAt') {
+      return compareIsoTimestamps(a.createdAt, b.createdAt, dir) || a.id.localeCompare(b.id) * dir
+    }
     let cmp = 0
-    if (librarySort.value === 'version') cmp = a.version.localeCompare(b.version)
-    else if (librarySort.value === 'size') cmp = a.size - b.size
+    if (librarySort.value === 'size') cmp = a.size - b.size
     else cmp = a.name.localeCompare(b.name)
     return (cmp || a.id.localeCompare(b.id)) * dir
   })
@@ -174,6 +185,7 @@ function changeLibrarySort(key: string) {
                   item.version,
                   item.releasedAt ? purchaseDate(item.releasedAt) : '',
                   bytes(item.size),
+                  item.createdAt ? date(item.createdAt) : '',
                 ]
                   .filter(Boolean)
                   .join(' · ')
@@ -188,6 +200,7 @@ function changeLibrarySort(key: string) {
           </div>
         </td>
         <td class="detail-cell lib-col-size">{{ bytes(item.size) }}</td>
+        <td class="detail-cell tabular lib-col-added">{{ date(item.createdAt) }}</td>
       </TableRow>
     </DataTable>
 
@@ -228,16 +241,22 @@ function changeLibrarySort(key: string) {
   gap: var(--s3);
 }
 .source-pane :deep(th.lib-col-app) {
-  width: 48%;
+  width: 36%;
 }
 .source-pane :deep(th.lib-col-version) {
-  width: 30%;
+  width: 22%;
 }
 .source-pane :deep(th.lib-col-size) {
+  width: 14%;
+}
+.source-pane :deep(th.lib-col-added) {
   width: 22%;
 }
 .source-pane :deep(td) {
   vertical-align: middle;
+}
+.tabular {
+  font-variant-numeric: tabular-nums;
 }
 .lib-title-stack,
 .version-stack {
@@ -250,7 +269,8 @@ function changeLibrarySort(key: string) {
 }
 @media (max-width: 600px) {
   .lib-col-version,
-  .lib-col-size {
+  .lib-col-size,
+  .lib-col-added {
     display: none;
   }
 }
