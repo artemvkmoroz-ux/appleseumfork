@@ -108,8 +108,8 @@ func TestInitialDeviceProfilePreservesExplicitAndLegacySettings(t *testing.T) {
 			t.Fatal("reading a legacy installation rewrote it")
 		}
 		reset, err := auth.ResetDevice()
-		if err != nil || reset.Settings != profile.Settings || reset.Id == profile.Id {
-			t.Fatal("reset randomized the selected platform", err)
+		if err != nil || reset.Settings != DefDeviceSettings() || reset.Id == profile.Id {
+			t.Fatal("reset failed to restore default settings or replace identity", reset.Settings, err)
 		}
 	}
 }
@@ -212,8 +212,8 @@ func TestDeviceSettingsPreserveLegacyProvisioningAndReachSnapshot(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reset.Id == changed.Id || reset.Guid == changed.Guid || reset.IdmsProvisioned || reset.AmdProvisioned || b.state.LocalUser == localUser || b.state.IdmsGeneration != 0 || b.state.Storefront != "" || b.state.Routing != 0 || len(b.state.Idms) != 0 || len(b.state.Amd) != 0 {
-		t.Fatal("reset mixed old and new identities")
+	if reset.Settings != DefDeviceSettings() || reset.Id == changed.Id || reset.Guid == changed.Guid || reset.IdmsProvisioned || reset.AmdProvisioned || b.state.LocalUser == localUser || b.state.IdmsGeneration != 0 || b.state.Storefront != "" || b.state.Routing != 0 || len(b.state.Idms) != 0 || len(b.state.Amd) != 0 {
+		t.Fatal("reset mixed old and new identities or kept custom settings")
 	}
 	c, _ = NewAuthenticator(AuthenticatorOptions{StatePath: path})
 	again, err := c.Device()

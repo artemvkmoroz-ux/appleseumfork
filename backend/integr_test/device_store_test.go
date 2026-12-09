@@ -13,6 +13,7 @@ import (
 
 	"github.com/hyperion-cs/appleseum/applekit"
 
+	"appleseum/backend/internal/account"
 	server "appleseum/backend/internal/app"
 	"appleseum/backend/internal/db"
 	"appleseum/backend/internal/wire"
@@ -133,8 +134,9 @@ func assertNoStoredDevice(t *testing.T, dir string) {
 	}
 }
 
-func TestSqliteDeviceIdentityIsUniqueAndDefaultsKeepMatchingModel(t *testing.T) {
+func TestSqliteDeviceIdentityIsUniqueAndResetRestoresDefaults(t *testing.T) {
 	var previous wire.DeviceProfile
+	defaults := account.DeviceSettings(applekit.DefDeviceSettings())
 	for range 2 {
 		dir := t.TempDir()
 		h := adminHarness(t, dir, true)
@@ -151,13 +153,29 @@ func TestSqliteDeviceIdentityIsUniqueAndDefaultsKeepMatchingModel(t *testing.T) 
 		if !bytes.Equal(before, storedDeviceState(t, dir)) || restored.Settings != first.Settings || restored.Id != first.Id {
 			t.Fatal("initial profile changed after restart")
 		}
-		settings := first.Defaults
-		settings.OsVersion = "27.2"
+		settings := first.Settings
+		for _, v := range first.OsVersions {
+			if v.Version == first.Settings.OsVersion {
+				continue
+			}
+			candidate := settings
+			candidate.OsVersion = v.Version
+			if parsed, err := account.AppleSettings(candidate); err == nil && applekit.ValidDeviceSettings(parsed) {
+				settings = candidate
+				break
+			}
+		}
+		if settings.OsVersion == first.Settings.OsVersion {
+			t.Fatal("no alternative OS version for model", first.Settings.Model)
+		}
 		var matching wire.DeviceProfile
 		h.request(t, "PUT", "/api/admin/device", settings, 200, &matching)
-		h.request(t, "POST", "/api/admin/device/defaults", nil, 200, &updated)
-		if updated.Id != matching.Id || updated.Guid != matching.Guid || updated.Settings != first.Defaults {
-			t.Fatal("OS-only defaults replaced device identity")
+		if matching.Id != first.Id || matching.Guid != first.Guid {
+			t.Fatal("OS-only update replaced device identity")
+		}
+		h.request(t, "POST", "/api/admin/device/reset", nil, 200, &updated)
+		if updated.Id == matching.Id || updated.Guid == matching.Guid || updated.Settings != defaults {
+			t.Fatal("reset kept old identity or failed to restore default settings")
 		}
 		previous = updated
 		h.close()

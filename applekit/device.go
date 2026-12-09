@@ -35,7 +35,6 @@ type DeviceSettings struct {
 
 type DeviceProfile struct {
 	Settings        DeviceSettings `json:"settings"`
-	Defaults        DeviceSettings `json:"defaults"`
 	Id              string         `json:"id"`
 	Guid            string         `json:"guid"`
 	MachineName     string         `json:"machineName"`
@@ -112,8 +111,8 @@ func (o AuthenticatorOptions) requestContext(storefront string, now time.Time) a
 func (a *Authenticator) profile() DeviceProfile {
 	s := a.state
 	return DeviceProfile{
-		Settings: a.options.settings(), Defaults: DefDeviceSettings(),
-		Id: s.deviceId(), Guid: s.guid(),
+		Settings: a.options.settings(),
+		Id:       s.deviceId(), Guid: s.guid(),
 		MachineName: deviceMachineName(s.Uuid, a.options.Model),
 		Model:       a.options.Model, OsVersion: a.options.OsVersion + " / " + a.options.platform().Build,
 		ClientVersion:   "Configurator " + httpx.ConfiguratorVersion,
@@ -155,7 +154,7 @@ func (a *Authenticator) SetDeviceSettings(d DeviceSettings) (DeviceProfile, erro
 	return a.storeDeviceSettings(d, d.Model != a.options.Model)
 }
 
-// ResetDevice replaces the identity and discards IdMS/AMD.
+// ResetDevice replaces the identity, resets settings to defaults, and discards IdMS/AMD.
 // The caller must invalidate clients using the previous identity.
 func (a *Authenticator) ResetDevice() (DeviceProfile, error) {
 	a.mu.Lock()
@@ -163,7 +162,7 @@ func (a *Authenticator) ResetDevice() (DeviceProfile, error) {
 	if err := a.loadState(); err != nil {
 		return DeviceProfile{}, err
 	}
-	return a.storeDeviceSettings(a.options.settings(), true)
+	return a.storeDeviceSettings(DefDeviceSettings(), true)
 }
 
 // Called with a.mu held; publish memory only after the atomic save succeeds.

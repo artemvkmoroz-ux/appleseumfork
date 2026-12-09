@@ -101,10 +101,6 @@ func (a *Server) saveDevice(r *http.Request, v visit, input wire.DeviceSettings)
 	return v.space.ChangeDevice(r.Context(), session.DeviceSettings, input)
 }
 
-func (a *Server) restoreDevice(r *http.Request, v visit) (wire.DeviceProfile, error) {
-	return v.space.ChangeDevice(r.Context(), session.DeviceDefaults, wire.DeviceSettings{})
-}
-
 func (a *Server) resetDevice(r *http.Request, v visit) (wire.DeviceProfile, error) {
 	return v.space.ChangeDevice(r.Context(), session.DeviceReset, wire.DeviceSettings{})
 }

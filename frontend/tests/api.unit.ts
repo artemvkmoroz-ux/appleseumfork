@@ -103,7 +103,6 @@ test('session keys follow routes and server-reported service status', async (t) 
     ['/preferences', 'PUT'],
     ['/admin/device', 'GET'],
     ['/admin/device', 'PUT'],
-    ['/admin/device/defaults', 'POST'],
     ['/admin/device/reset', 'POST'],
   ] as const) {
     await request(method, path)

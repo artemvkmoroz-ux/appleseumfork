@@ -178,6 +178,7 @@ export function createDemo(now: () => number = Date.now) {
     return `${prefix}eseum’s ${family}`
   }
 
+  const defaultDeviceSettings = { ...settings }
   const device: DeviceProfile = {
     readOnly: false,
     models: deviceModels.map(({ id, name, minOS, maxOS }) => ({
@@ -187,8 +188,7 @@ export function createDemo(now: () => number = Date.now) {
       maxOs: maxOS,
     })),
     osVersions: macOsVersions.map(({ version }) => ({ version })),
-    settings,
-    defaults: { ...settings },
+    settings: { ...defaultDeviceSettings },
     id: '7fc8d2ea-6b49-45c3-91df-8b351e92a407',
     guid: '7FC8D2EA6B49',
     machineName: demoMachineName('7fc8d2ea-6b49-45c3-91df-8b351e92a407', settings.model),
@@ -1072,11 +1072,8 @@ export function createDemo(now: () => number = Date.now) {
         applyDevice(value)
         return json(device)
       }
-      case 'POST /admin/device/defaults': {
-        applyDevice(device.defaults)
-        return json(device)
-      }
       case 'POST /admin/device/reset': {
+        device.settings = { ...defaultDeviceSettings }
         newIdentity()
         return json(device)
       }

@@ -30,18 +30,14 @@ export const ru = {
   deviceTimeZone: 'Часовой пояс',
   deviceTimeZoneHelp: 'Часовой пояс, который утилита передаёт в Apple.',
   saveSettings: 'Сохранить',
-  deviceDefaults: 'Вернуть штатные настройки',
-  deviceDefaultsConfirm: 'Будут восстановлены штатные настройки.',
-  deviceRestore: 'Вернуть',
-  deviceDefaultsHint: 'Смена модели создаёт новое устройство. Каталог и скачанные IPA сохраняются.',
   deviceModelChange: 'Сменить модель устройства?',
   deviceChange: 'Изменить',
   deviceModelChangeConfirm:
-    'Смена модели создаст новые идентификаторы устройства и удалит данные проверки запросов. При следующем входе Apple может повторно запросить код двухфакторной аутентификации. Каталог и скачанные IPA сохранятся.',
+    'Смена модели создаст новые идентификаторы устройства и удалит данные проверки запросов. При следующем входе Apple может повторно запросить код двухфакторной аутентификации.',
   deviceNew: 'Создать новое устройство',
   deviceCreate: 'Создать',
   deviceNewConfirm:
-    'ID устройства и GUID будут заменены, данные IdMS и AMD удалены. Apple распознает новое устройство: если включена двухфакторная аутентификация, при следующем входе потребуется снова ввести код подтверждения. Настройки языка и региона, скачанные IPA и каталог сохранятся.',
+    'Настройки устройства сбросятся к штатным, ID устройства и GUID будут заменены, а данные проверки запросов удалены. При следующем входе Apple может повторно запросить код двухфакторной аутентификации.',
   drmKeyringTitle: 'Связка DRM-ключей',
   drmKeyringDescription:
     'Сохранённые DRM-ключи аккаунтов (FairPlay). Позволяют проверять и переупаковывать приложения под нужный аккаунт.',
@@ -106,19 +102,14 @@ export const en: typeof ru = {
   deviceTimeZone: 'Time zone',
   deviceTimeZoneHelp: 'Time zone reported to Apple.',
   saveSettings: 'Save',
-  deviceDefaults: 'Restore default settings',
-  deviceDefaultsConfirm: 'Default settings will be restored.',
-  deviceRestore: 'Restore',
-  deviceDefaultsHint:
-    'Changing the model creates a new device. The catalog and downloaded IPAs are kept.',
   deviceModelChange: 'Change the device model?',
   deviceChange: 'Change',
   deviceModelChangeConfirm:
-    'Changing the model will create new device identifiers and delete request verification data. Apple may request a two-factor authentication code again at your next sign-in. The catalog and downloaded IPAs will be kept.',
+    'Changing the model will create new device identifiers and delete request verification data. Apple may request a two-factor authentication code again at your next sign-in.',
   deviceNew: 'Create a new device',
   deviceCreate: 'Create',
   deviceNewConfirm:
-    'The device ID and GUID will be replaced and IdMS and AMD data deleted. Apple will recognize a new device: if two-factor authentication is enabled, you will need to enter a verification code again at your next sign-in. Language and region settings, downloaded IPAs and the catalog will be kept.',
+    'Device settings will be reset to defaults, the device ID and GUID will be replaced, and request verification data will be deleted. Apple may request a two-factor authentication code again at your next sign-in.',
   drmKeyringTitle: 'DRM keyring',
   drmKeyringDescription:
     'Saved account DRM keys (FairPlay). Used to verify and prepare apps for target accounts.',

@@ -6,7 +6,7 @@ import { t } from '../i18n/index.ts'
 import { useAlive } from './lifetime.ts'
 import { useAction } from './useAction.ts'
 
-export type DeviceUpdate = 'save' | 'defaults' | 'reset'
+export type DeviceUpdate = 'save' | 'reset'
 
 const osLabel = (os: MacOsVersion) => `macOS ${os.version}`
 
@@ -45,7 +45,6 @@ export function useDeviceSettings(
   }
 
   const dirty = computed(() => differs(profile.value?.settings))
-  const defaultsChanged = computed(() => differs(profile.value?.defaults))
   // Each model runs a range of macOS versions.
   const versions = computed(() => {
     const model = profile.value?.models.find((model) => model.id === form.value?.model)
@@ -59,25 +58,6 @@ export function useDeviceSettings(
   )
   const osVersions = computed(() =>
     versions.value.map((os) => ({ value: os.version, label: osLabel(os) })),
-  )
-  // Settings that restoring the defaults would change, with readable values.
-  const defaultChanges = computed(() => {
-    const current = profile.value
-    if (!current) return []
-    const names: Partial<Record<keyof DeviceSettings, Map<string, string>>> = {
-      model: new Map(current.models.map((model) => [model.id, model.name])),
-      osVersion: new Map(current.osVersions.map((os) => [os.version, osLabel(os)])),
-    }
-    return fields.value
-      .filter(({ key }) => current.settings[key] !== current.defaults[key])
-      .map(({ key, label }) => ({
-        key,
-        label,
-        value: names[key]?.get(current.defaults[key]) ?? current.defaults[key],
-      }))
-  })
-  const defaultsReplaceIdentity = computed(
-    () => profile.value?.settings.model !== profile.value?.defaults.model,
   )
   watch(
     () => form.value?.model,
@@ -114,11 +94,10 @@ export function useDeviceSettings(
   }
 
   // A new model means a new device identity, so that change is confirmed first.
-  function requestUpdate(action: 'save' | 'defaults') {
+  function requestUpdate() {
     if (saving.value || locked.value || !profile.value || !form.value) return
-    const target = action === 'save' ? form.value : profile.value.defaults
-    if (action === 'defaults' || target.model !== profile.value.settings.model) confirm(action)
-    else void update(action)
+    if (form.value.model !== profile.value.settings.model) confirm('save')
+    else void update('save')
   }
 
   function update(action: DeviceUpdate) {
@@ -126,7 +105,7 @@ export function useDeviceSettings(
     return run(async () => {
       const value = await (action === 'save'
         ? api.put<DeviceProfile>('/admin/device', form.value)
-        : api.post<DeviceProfile>('/admin/device/' + action))
+        : api.post<DeviceProfile>('/admin/device/reset'))
       if (!alive()) return
       apply(value)
       confirming.value = ''
@@ -147,9 +126,6 @@ export function useDeviceSettings(
     models,
     osVersions,
     dirty,
-    defaultsChanged,
-    defaultChanges,
-    defaultsReplaceIdentity,
     load,
     confirm,
     requestUpdate,

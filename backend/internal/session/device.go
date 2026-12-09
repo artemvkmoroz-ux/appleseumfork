@@ -12,7 +12,6 @@ import (
 
 const (
 	DeviceSettings DeviceChange = iota
-	DeviceDefaults
 	DeviceReset
 )
 
@@ -64,8 +63,8 @@ func (w *Workspace) Device(ctx context.Context) (wire.DeviceProfile, error) {
 	return profile, err
 }
 
-// ChangeDevice applies new settings, the defaults or a new identity. A new
-// model or a reset replaces the identity, which signs out every session on the device.
+// ChangeDevice applies new settings or replaces the device with a fresh default identity.
+// A new model or a reset replaces the identity, which signs out every session on the device.
 func (w *Workspace) ChangeDevice(ctx context.Context, change DeviceChange, input wire.DeviceSettings) (wire.DeviceProfile, error) {
 	var none wire.DeviceProfile
 	requested, err := account.AppleSettings(input)
@@ -89,16 +88,13 @@ func (w *Workspace) ChangeDevice(ctx context.Context, change DeviceChange, input
 		return none, err
 	}
 	settings := current.Settings
-	switch change {
-	case DeviceSettings:
+	if change == DeviceSettings {
 		settings = requested
 		// A change of the OS version alone keeps Apple's stored metadata as it is.
 		if unchanged := account.DeviceSettings(current.Settings); unchanged.Model == input.Model && unchanged.Locale == input.Locale && unchanged.TimeZone == input.TimeZone {
 			settings = current.Settings
 			settings.OsVersion = input.OsVersion
 		}
-	case DeviceDefaults:
-		settings = applekit.DefDeviceSettings()
 	}
 	running, err := w.r.db.SessionTransfersRunning(ctx, w.Id)
 	if err != nil {

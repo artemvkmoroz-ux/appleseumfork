@@ -157,6 +157,7 @@ test('virtual shares, profile, account and device operations stay inside the moc
   const reset = await request('/admin/device/reset', 'POST').json()
   assert.notEqual(reset.id, device.id)
   assert.equal(reset.guid, reset.id.replaceAll('-', '').slice(0, 12).toUpperCase())
+  assert.deepEqual(reset.settings, device.settings)
   assert.equal((await request('/state').json()).account, null)
   for (const [method, path] of [
     ['GET', '/future-endpoint'],

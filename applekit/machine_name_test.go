@@ -134,8 +134,11 @@ func TestPrepareMachineAuthorizationUsesDeviceMachineName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if reset.Settings != DefDeviceSettings() {
+		t.Fatalf("ResetDevice().Settings = %+v, want %+v", reset.Settings, DefDeviceSettings())
+	}
 	owner, model, ok := strings.Cut(reset.MachineName, "’s ")
-	if !ok || !strings.HasSuffix(owner, machineNameSuffix) || model != "MacBook Air" {
+	if !ok || !strings.HasSuffix(owner, machineNameSuffix) || model != "MacBook Pro" {
 		t.Fatalf("ResetDevice().MachineName = %q", reset.MachineName)
 	}
 }

@@ -125,7 +125,6 @@ func (a *Server) table() []route {
 		routes = append(routes,
 			route{"GET /api/admin/device", Read, administrator, noKey, out(http.StatusOK, a.device)},
 			route{"PUT /api/admin/device", Action, administrator, noKey, in(http.StatusOK, a.saveDevice)},
-			route{"POST /api/admin/device/defaults", Action, administrator, noKey, out(http.StatusOK, a.restoreDevice)},
 			route{"POST /api/admin/device/reset", Action, administrator, noKey, out(http.StatusOK, a.resetDevice)},
 		)
 	}

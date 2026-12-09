@@ -557,7 +557,6 @@ export interface DeviceProfile {
   models: DeviceModel[]
   osVersions: MacOsVersion[]
   settings: DeviceSettings
-  defaults: DeviceSettings
   id: string
   guid: string
   machineName: string
