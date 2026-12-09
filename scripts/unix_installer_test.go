@@ -123,13 +123,13 @@ exit 1
 	return binDir, installDir, homeDir
 }
 
-func runUnixInstaller(t *testing.T, binDir, installDir, homeDir string) (string, string, error) {
+func runUnixInstallerWithPath(t *testing.T, pathEnv, binDir, installDir, homeDir string) (string, string, error) {
 	t.Helper()
 	scriptPath := filepath.Join("..", "install", "unix.sh")
 	shPath := filepath.Join(binDir, "sh")
 	cmd := exec.Command(shPath, scriptPath)
 	cmd.Env = []string{
-		"PATH=" + binDir,
+		"PATH=" + pathEnv,
 		"HOME=" + homeDir,
 		"APPLESEUM_INSTALL_DIR=" + installDir,
 	}
@@ -138,6 +138,11 @@ func runUnixInstaller(t *testing.T, binDir, installDir, homeDir string) (string,
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	return stdout.String(), stderr.String(), err
+}
+
+func runUnixInstaller(t *testing.T, binDir, installDir, homeDir string) (string, string, error) {
+	t.Helper()
+	return runUnixInstallerWithPath(t, binDir, binDir, installDir, homeDir)
 }
 
 func TestUnixInstallerRetriesWgetOnTransientFailure(t *testing.T) {
@@ -184,5 +189,52 @@ func TestUnixInstallerPrintsIshCurlHintAfterWgetRetriesExhausted(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(installDir, "appleseum")); !os.IsNotExist(statErr) {
 		t.Fatalf("failed download created target binary: %v", statErr)
+	}
+}
+
+func TestUnixInstallerPrintsRunCommandOnUpdate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix shell installer test")
+	}
+	payload := []byte("#!/bin/sh\necho synthetic-appleseum\n")
+	archive := buildTestTarGz(t, "appleseum", payload)
+	binDir, installDir, homeDir := setupFakeIshEnv(t, archive, 0)
+	dest := filepath.Join(installDir, "appleseum")
+
+	if _, stderr, err := runUnixInstaller(t, binDir, installDir, homeDir); err != nil {
+		t.Fatalf("initial install failed: %v\nstderr:\n%s", err, stderr)
+	}
+
+	stdout, stderr, err := runUnixInstaller(t, binDir, installDir, homeDir)
+	if err != nil {
+		t.Fatalf("update off PATH failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	for _, want := range []string{
+		"Updated: " + dest,
+		"Add this directory to PATH in your shell configuration: " + installDir,
+		"Data was not changed. If you used --data, keep the same path when starting Appleseum.",
+		fmt.Sprintf("Run: %q", dest),
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("missing %q in update stdout (off PATH):\n%s", want, stdout)
+		}
+	}
+
+	pathWithInstallDir := installDir + string(os.PathListSeparator) + binDir
+	stdout, stderr, err = runUnixInstallerWithPath(t, pathWithInstallDir, binDir, installDir, homeDir)
+	if err != nil {
+		t.Fatalf("update on PATH failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	for _, want := range []string{
+		"Updated: " + dest,
+		"Data was not changed. If you used --data, keep the same path when starting Appleseum.",
+		"Run: appleseum",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("missing %q in update stdout (on PATH):\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "Add this directory to PATH") {
+		t.Fatalf("unexpected PATH hint when installDir is on PATH:\n%s", stdout)
 	}
 }

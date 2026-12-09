@@ -41,7 +41,7 @@
 ![Appleseum](static/images/store_ru.png)
 
 ## <a name="2-modes"></a> [2.](#2-modes) Варианты работы
-Appleseum состоит из [серверной части](https://en.wikipedia.org/wiki/Web_server) и веб-интерфейса, который открывается в штатном браузере Safari — на iPhone или iPad, на который вы хотите установить приложения. Нужно ли для работы ещё одно устройство, зависит от выбранного способа (кабель никогда не потребуется):
+Appleseum состоит из [серверной части](https://en.wikipedia.org/wiki/Web_server) и веб-интерфейса, который открывается в штатном браузере Safari — на iPhone или iPad, на который вы хотите установить приложения. Нужно ли для работы ещё одно устройство, зависит от способа — можно выбрать любой, наиболее удобный для вас (кабель никогда не потребуется):
 
 ### <a name="2.1-local-mode"></a> [2.1.](#2.1-local-mode) Локально
 > [!WARNING]
@@ -65,7 +65,7 @@ Appleseum состоит из [серверной части](https://en.wikiped
 Если доступно, Appleseum покажет в терминале адрес `http://appleseum.local:8080` (через [mDNS](https://en.wikipedia.org/wiki/Multicast_DNS)) и QR-код — сначала отсканируйте его или откройте эту ссылку в Safari. Иначе выберите ссылку с адресом из [подсети](https://en.wikipedia.org/wiki/Subnetwork) вашей беспроводной сети и откройте её в Safari. Список адресов носит подсказочный характер: особенно в контейнерах или при нескольких сетевых интерфейсах в нём могут отсутствовать рабочие адреса или встречаться недоступные с вашего устройства, поэтому при необходимости попробуйте ссылки по очереди. Дальнейшие действия описаны в разделе [о работе с запущенной утилитой](#4-usage).
 
 ### <a name="2.1.2-on-device"></a> [2.1.2.](#2.1.2-on-device) Локально: одно устройство
-Серверная часть работает на том же iPhone/iPad, где нужны приложения. Установите на него [iSH из App Store](https://apps.apple.com/us/app/ish-shell/id1436902243). Затем внутри него [установите](#3.2-unix) и запустите Appleseum. Откройте в Safari любую ссылку из вывода терминала; напр., первую. Учитывайте [условия работы iSH в фоне](#2.1-ish-notes). Дальнейшие действия описаны в разделе [о работе с запущенной утилитой](#4-usage).
+Серверная часть работает на том же iPhone/iPad, где нужны приложения. Установите на него [iSH из App Store](https://apps.apple.com/ru/app/ish-shell/id1436902243). Затем внутри него [установите](#3.2-unix) и запустите Appleseum. Откройте в Safari любую ссылку из вывода терминала; напр., первую. Учитывайте [условия работы iSH в фоне](#2.1-ish-notes). Дальнейшие действия описаны в разделе [о работе с запущенной утилитой](#4-usage).
 
 ### <a name="2.2-public-server"></a> [2.2.](#2.2-public-server) Публичный сервер
 Этот режим подходит для доверенного круга лиц (родных, друзей или коллег) и для личного доступа "из любого места". В целях безопасной работы доступ возможен только по [https](https://en.wikipedia.org/wiki/HTTPS) (нужен валидный [https-сертификат](https://en.wikipedia.org/wiki/Public_key_certificate)).
@@ -100,7 +100,42 @@ Appleseum состоит из [серверной части](https://en.wikiped
 Логин и временный пароль администратора видны в терминале сервера, а при запуске через Docker — в `docker logs appleseum`. Пароль администратора меняется при каждом перезапуске. Утилита поддерживает [параметры запуска](#5-options); их список также доступен через `--help`.
 
 ## <a name="3-install"></a> [3.](#3-install) Установка
-Предположим, вы уже [выбрали режим работы](#2-modes). Теперь следует установить серверную часть утилиты: достаточно скачать и запустить подходящий исполняемый файл из [актуального релиза](https://github.com/hyperion-cs/appleseum/releases/latest). Также Appleseum можно "установить" через командную строку или использовать Docker:
+Предположим, вы уже [выбрали режим работы](#2-modes). Теперь следует "установить" серверную часть утилиты: в целом, достаточно скачать и запустить подходящий исполняемый файл из [актуального релиза](https://github.com/hyperion-cs/appleseum/releases/latest).
+
+Минимальные требования к устройству для серверной части (для целевого iPhone/iPad см. [раздел 6.8](#6.8-compatibility)):
+
+| ОС | Требования | Архив в релизе |
+| -- | ---------- | -------------- |
+| Windows | Windows 10 или новее; x64 | `windows-amd64` |
+| macOS | macOS 13 Ventura или новее; arm64, amd64 | `darwin-arm64`, `darwin-amd64` |
+| Linux | Kernel 3.2 или новее; amd64 (x64/x86_64), arm64 | `linux-amd64`, `linux-arm64` |
+| iOS/iPadOS | iOS/iPadOS 11 или новее, через [iSH](https://apps.apple.com/ru/app/ish-shell/id1436902243) | `ios-ish` |
+| Android | Android 7.0 или новее, через [Termux](https://github.com/termux/termux-app/releases); arm64 | `android-arm64` |
+
+> [!NOTE]
+> Можно заметить, что готовые сборки публикуются для самых популярных платформ. Под другие архитектуры и ОС можно попробовать собрать Appleseum [из исходников](#6.12-build-from-source).
+
+Также Appleseum можно "установить" через командную строку или использовать Docker:
+
+<details>
+<summary>Переменные окружения</summary>
+
+| Переменная | Платформа | По умолчанию | Описание |
+| ---------- | --------- | ------------ | -------- |
+| `APPLESEUM_INSTALL_DIR` | Windows, Unix | Windows: `%LOCALAPPDATA%\Appleseum`<br>macOS, Linux, iSH: `~/.local/bin`<br>Android (Termux): `$PREFIX/bin` | Каталог, куда устанавливается исполняемый файл. |
+| `APPLESEUM_ADD_PATH` | Windows | `1` | Значение `0` отключает добавление каталога установки в `PATH` (установщик для Unix не изменяет `PATH`). |
+
+Примеры:
+- **Windows (PowerShell):**
+  ```powershell
+  $env:APPLESEUM_INSTALL_DIR='C:\Appleseum'; $env:APPLESEUM_ADD_PATH='0'; irm https://raw.githubusercontent.com/hyperion-cs/appleseum/main/install/windows.ps1 | iex
+  ```
+- **macOS, Linux, iOS/iPadOS или Android:**
+  ```sh
+  u=https://raw.githubusercontent.com/hyperion-cs/appleseum/main/install/unix.sh; (curl -fsSL $u || wget -qO- $u) | APPLESEUM_INSTALL_DIR="$HOME/bin" sh
+  ```
+
+</details>
 
 ### <a name="3.1-windows"></a> [3.1.](#3.1-windows) Windows
 Откройте PowerShell и вставьте:
@@ -111,7 +146,7 @@ irm https://raw.githubusercontent.com/hyperion-cs/appleseum/main/install/windows
 Команду для дальнейшего запуска подскажет установщик.
 
 ### <a name="3.2-unix"></a> [3.2.](#3.2-unix) macOS, Linux, iOS/iPadOS или Android
-На iOS/iPadOS используйте [iSH](https://apps.apple.com/us/app/ish-shell/id1436902243), на Android — [Termux](https://github.com/termux/termux-app/releases).
+На iOS/iPadOS используйте [iSH](https://apps.apple.com/ru/app/ish-shell/id1436902243), на Android — [Termux](https://github.com/termux/termux-app/releases).
 
 Откройте терминал и выполните:
 ```sh

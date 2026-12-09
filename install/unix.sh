@@ -169,10 +169,9 @@ main() {
       ;;
   esac
   if [ "$updating" = true ]; then
-    printf 'Data was not changed. If you used --data, keep the same path when starting %s.\n' "$run"
-  else
-    printf 'Run: %s\n' "$run"
+    printf 'Data was not changed. If you used --data, keep the same path when starting Appleseum.\n'
   fi
+  printf 'Run: %s\n' "$run"
 }
 
 main "$@"

@@ -41,7 +41,7 @@ Typical situations:
 ![Appleseum](static/images/store_eng.png)
 
 ## <a name="2-modes"></a> [2.](#2-modes) Ways to use Appleseum
-Appleseum consists of a [server component](https://en.wikipedia.org/wiki/Web_server) and a web interface that opens in the built-in Safari browser on the iPhone or iPad you want to install apps on. Whether you need another device depends on how you choose to use the utility (a cable is never needed):
+Appleseum consists of a [server component](https://en.wikipedia.org/wiki/Web_server) and a web interface that opens in the built-in Safari browser on the iPhone or iPad you want to install apps on. Whether you need another device depends on the mode — you can choose whichever is most convenient for you (a cable is never needed):
 
 ### <a name="2.1-local-mode"></a> [2.1.](#2.1-local-mode) Local mode
 > [!WARNING]
@@ -100,7 +100,42 @@ Unlike in the local modes, you sign in to an Apple account separately for each b
 The administrator's login and temporary password appear in the server's terminal output, or `docker logs appleseum` for Docker. The administrator's password changes after each restart. Appleseum supports [launch options](#5-options); use `--help` to see the list.
 
 ## <a name="3-install"></a> [3.](#3-install) Install
-Assuming you have already [chosen a mode](#2-modes), you should now install Appleseum's server component. You can download and run the appropriate executable from the [latest release](https://github.com/hyperion-cs/appleseum/releases/latest). Alternatively, you can "install" the utility from the command line or use Docker:
+Assuming you have already [chosen a mode](#2-modes), you should now "install" Appleseum's server component: in general, you can simply download and run the appropriate executable from the [latest release](https://github.com/hyperion-cs/appleseum/releases/latest).
+
+Minimum requirements for the server device (for the target iPhone/iPad, see [section 6.8](#6.8-compatibility)):
+
+| OS | Requirements | Release archive |
+| -- | ------------ | --------------- |
+| Windows | Windows 10 or later; x64 | `windows-amd64` |
+| macOS | macOS 13 Ventura or later; arm64, amd64 | `darwin-arm64`, `darwin-amd64` |
+| Linux | Kernel 3.2 or later; amd64 (x64/x86_64), arm64 | `linux-amd64`, `linux-arm64` |
+| iOS/iPadOS | iOS/iPadOS 11 or later, via [iSH](https://apps.apple.com/us/app/ish-shell/id1436902243) | `ios-ish` |
+| Android | Android 7.0 or later, via [Termux](https://github.com/termux/termux-app/releases); arm64 | `android-arm64` |
+
+> [!NOTE]
+> As shown above, prebuilt binaries are provided for the most common platforms. For other architectures and operating systems, you can try building Appleseum [from source](#6.12-build-from-source).
+
+Alternatively, you can "install" the utility from the command line or use Docker:
+
+<details>
+<summary>Environment variables</summary>
+
+| Variable | Platform | Default | Description |
+| -------- | -------- | ------- | ----------- |
+| `APPLESEUM_INSTALL_DIR` | Windows, Unix | Windows: `%LOCALAPPDATA%\Appleseum`<br>macOS, Linux, iSH: `~/.local/bin`<br>Android (Termux): `$PREFIX/bin` | Target directory for the executable. |
+| `APPLESEUM_ADD_PATH` | Windows | `1` | Set to `0` to skip adding the installation directory to `PATH` (the Unix installer never modifies `PATH`). |
+
+Examples:
+- **Windows (PowerShell):**
+  ```powershell
+  $env:APPLESEUM_INSTALL_DIR='C:\Appleseum'; $env:APPLESEUM_ADD_PATH='0'; irm https://raw.githubusercontent.com/hyperion-cs/appleseum/main/install/windows.ps1 | iex
+  ```
+- **macOS, Linux, iOS/iPadOS or Android:**
+  ```sh
+  u=https://raw.githubusercontent.com/hyperion-cs/appleseum/main/install/unix.sh; (curl -fsSL $u || wget -qO- $u) | APPLESEUM_INSTALL_DIR="$HOME/bin" sh
+  ```
+
+</details>
 
 ### <a name="3.1-windows"></a> [3.1.](#3.1-windows) Windows
 Open PowerShell and paste:
