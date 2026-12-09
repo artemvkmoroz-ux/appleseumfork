@@ -52,7 +52,7 @@ func ClassifyLoginError(err error) LoginFailure {
 	switch diagnostic.Reason {
 	case "verification_code_rejected":
 		return LoginVerificationCodeRejected
-	case "device_verification_required":
+	case "device_verification_required", "device_provisioning_rejected":
 		return LoginDeviceVerificationRequired
 	case "dns", "network", "timeout", "certificate":
 		return LoginUnavailable

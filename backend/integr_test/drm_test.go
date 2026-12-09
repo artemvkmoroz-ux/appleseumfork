@@ -158,7 +158,7 @@ func (b *drmAppleBackend) Open(_ *applekit.Authenticator, identity db.Identity, 
 	return s, nil
 }
 
-func (b *drmAppleBackend) FetchFairPlayKeys(_ context.Context, _ *applekit.Authenticator, s account.Session, _ string) (applekit.FairPlayAccountKeys, error) {
+func (b *drmAppleBackend) FetchFairPlayKeys(_ context.Context, _ *applekit.Authenticator, s account.Session) (applekit.FairPlayAccountKeys, error) {
 	b.fetches.Add(1)
 	if b.limitErr.Load() {
 		return applekit.FairPlayAccountKeys{}, applekit.ErrMachineAuthorizationLimit

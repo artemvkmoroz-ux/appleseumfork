@@ -168,6 +168,16 @@ export function createDemo(now: () => number = Date.now) {
     locale: 'en-US',
     timeZone: 'America/New_York',
   }
+  const demoMachinePrefixes = ['Orph', 'Aur', 'Sol', 'Lun', 'Th', 'Cael', 'Orion', 'Delph']
+  function demoMachineName(id: string, modelId: string): string {
+    const model = deviceModels.find((item) => item.id === modelId)
+    const family = model ? model.name.split(' (')[0].trim() : 'Mac'
+    let hash = 0
+    for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
+    const prefix = demoMachinePrefixes[hash % demoMachinePrefixes.length]
+    return `${prefix}eseum’s ${family}`
+  }
+
   const device: DeviceProfile = {
     readOnly: false,
     models: deviceModels.map(({ id, name, minOS, maxOS }) => ({
@@ -181,6 +191,7 @@ export function createDemo(now: () => number = Date.now) {
     defaults: { ...settings },
     id: '7fc8d2ea-6b49-45c3-91df-8b351e92a407',
     guid: '7FC8D2EA6B49',
+    machineName: demoMachineName('7fc8d2ea-6b49-45c3-91df-8b351e92a407', settings.model),
     clientVersion: 'Configurator 2.21',
   }
 
@@ -411,12 +422,14 @@ export function createDemo(now: () => number = Date.now) {
   function newIdentity() {
     device.id = randomId()
     device.guid = device.id.replaceAll('-', '').slice(0, 12).toUpperCase()
+    device.machineName = demoMachineName(device.id, device.settings.model)
     state.account = null
   }
 
   function applyDevice(value: DeviceSettings) {
     if (device.settings.model !== value.model) newIdentity()
     device.settings = { ...value }
+    device.machineName = demoMachineName(device.id, device.settings.model)
   }
 
   function versionsFor(app: (typeof apps)[number]) {

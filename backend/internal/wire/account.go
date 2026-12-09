@@ -36,6 +36,7 @@ type DeviceProfile struct {
 	Defaults      DeviceSettings `json:"defaults"`
 	Id            string         `json:"id"`
 	Guid          string         `json:"guid"`
+	MachineName   string         `json:"machineName"`
 	ClientVersion string         `json:"clientVersion"`
 }
 

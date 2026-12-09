@@ -100,6 +100,10 @@ func (a *Amd) MarshalBinary() ([]byte, error) {
 
 // Only the latest BeginAmd can commit; RP invalidates pending exchanges.
 func (a *Amd) BeginAmd(spim []byte, at time.Time) (AmdProvisioningSession, error) {
+	return a.beginAmd(spim, at, executeProvisioningStart)
+}
+
+func (a *Amd) beginAmd(spim []byte, at time.Time, start func(int64, []byte, [16]byte, time.Time) ([]byte, provisioningSession, error)) (AmdProvisioningSession, error) {
 	if a == nil {
 		return nil, errNilAmd
 	}
@@ -110,7 +114,7 @@ func (a *Amd) BeginAmd(spim []byte, at time.Time) (AmdProvisioningSession, error
 	a.epoch++
 	epoch := a.epoch
 	a.mu.Unlock()
-	cpim, session, err := executeProvisioningStart(-1, spim, a.hostUuid, at)
+	cpim, session, err := start(-1, spim, a.hostUuid, at)
 	if err != nil {
 		return nil, err
 	}

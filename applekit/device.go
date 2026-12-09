@@ -38,6 +38,7 @@ type DeviceProfile struct {
 	Defaults        DeviceSettings `json:"defaults"`
 	Id              string         `json:"id"`
 	Guid            string         `json:"guid"`
+	MachineName     string         `json:"machineName"`
 	Model           string         `json:"model"`
 	OsVersion       string         `json:"osVersion"`
 	ClientVersion   string         `json:"clientVersion"`
@@ -113,7 +114,8 @@ func (a *Authenticator) profile() DeviceProfile {
 	return DeviceProfile{
 		Settings: a.options.settings(), Defaults: DefDeviceSettings(),
 		Id: s.deviceId(), Guid: s.guid(),
-		Model: a.options.Model, OsVersion: a.options.OsVersion + " / " + a.options.platform().Build,
+		MachineName: deviceMachineName(s.Uuid, a.options.Model),
+		Model:       a.options.Model, OsVersion: a.options.OsVersion + " / " + a.options.platform().Build,
 		ClientVersion:   "Configurator " + httpx.ConfiguratorVersion,
 		IdmsProvisioned: len(s.Idms) > 0 && s.IdmsGeneration == idmsProvisioningGeneration,
 		AmdProvisioned:  len(s.Amd) > adi.AmdStateHeaderSize,

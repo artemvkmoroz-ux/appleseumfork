@@ -23,7 +23,7 @@ type multiAccountDrmBackend struct {
 	*drmAppleBackend
 }
 
-func (b *multiAccountDrmBackend) FetchFairPlayKeys(_ context.Context, _ *applekit.Authenticator, s account.Session, _ string) (applekit.FairPlayAccountKeys, error) {
+func (b *multiAccountDrmBackend) FetchFairPlayKeys(_ context.Context, _ *applekit.Authenticator, s account.Session) (applekit.FairPlayAccountKeys, error) {
 	b.fetches.Add(1)
 	if b.limitErr.Load() {
 		return applekit.FairPlayAccountKeys{}, applekit.ErrMachineAuthorizationLimit

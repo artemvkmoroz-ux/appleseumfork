@@ -24,7 +24,6 @@ import (
 const (
 	drmFetchTimeout     = 2 * time.Minute
 	oneTimeChallengeTtl = 5 * time.Minute
-	drmMachineName      = "Mac"
 )
 
 type drmState struct {
@@ -133,7 +132,7 @@ func (w *Workspace) startDrmFetch(owner, label string, force bool) bool {
 		var fetched applekit.FairPlayAccountKeys
 		err := w.callWithAuth(ctx, func(auth *applekit.Authenticator, s account.Session) error {
 			var fetchErr error
-			fetched, fetchErr = fetcher.FetchFairPlayKeys(ctx, auth, s, drmMachineName)
+			fetched, fetchErr = fetcher.FetchFairPlayKeys(ctx, auth, s)
 			return fetchErr
 		})
 		defer fetched.Clear()

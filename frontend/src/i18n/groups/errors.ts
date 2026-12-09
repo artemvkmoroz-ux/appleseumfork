@@ -39,7 +39,7 @@ export const ru = {
       'Apple не приняла код подтверждения. Проверьте код и введите его снова.',
     verification_expired: 'Проверку входа нужно начать заново. Введите Apple ID и пароль.',
     apple_device_verification_failed:
-      'Apple не удалось проверить устройство для входа. Это не означает, что пароль неверный.',
+      'Apple не удалось проверить устройство для входа. Это не означает, что пароль неверный. Повторите попытку позже.',
     apple_response_unexpected:
       'Не удалось завершить вход: неожиданный ответ Apple. Подробности — в журнале сервера.',
     login_processing_failed: 'Не удалось обработать данные входа. Подробности — в журнале сервера.',
@@ -143,7 +143,7 @@ export const en: typeof ru = {
       'Apple did not accept the verification code. Check it and enter it again.',
     verification_expired: 'Start sign-in verification again. Enter your Apple ID and password.',
     apple_device_verification_failed:
-      'Apple could not verify the device for sign-in. This does not mean the password is incorrect.',
+      'Apple could not verify the device for sign-in. This does not mean the password is incorrect. Try again later.',
     apple_response_unexpected:
       'Could not complete sign-in: unexpected response from Apple. See the server log for details.',
     login_processing_failed: 'Could not process sign-in data. See the server log for details.',

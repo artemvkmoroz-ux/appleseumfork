@@ -130,6 +130,11 @@ func (c *AmdController) HandleAction(ctx context.Context, client *http.Client, m
 		}, &result); err != nil {
 			return false, err
 		}
+		if syncState, _ := result["syncState"].(string); syncState == "RP" {
+			if err := c.Provider.EraseAmd(); err != nil {
+				return false, err
+			}
+		}
 		return true, nil
 	case "RP":
 		if len(data) != 0 {

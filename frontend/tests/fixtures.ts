@@ -247,6 +247,7 @@ export async function fakeApi(
           osVersions: deviceVersions,
           id: '00000000-0000-4000-8000-000000000001',
           guid: '000000000000',
+          machineName: 'Orpheseum’s MacBook Pro',
           clientVersion: 'fixture',
         },
       })

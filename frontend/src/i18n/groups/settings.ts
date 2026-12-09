@@ -17,6 +17,9 @@ export const ru = {
     'Идентификатор виртуального устройства, от имени которого утилита обращается к Apple. Создаётся автоматически и сохраняется между запусками; меняется при смене модели или кнопкой «Создать новое устройство».',
   deviceGuidHelp:
     'Короткий идентификатор того же виртуального устройства для запросов и скачиваний. Вычисляется из ID устройства и меняется вместе с ним.',
+  deviceName: 'Имя устройства',
+  deviceNameHelp:
+    'Имя виртуального устройства, которое передаётся в Apple при авторизации машины. Вычисляется из ID устройства и модели и меняется вместе с ними.',
   deviceModelHelp:
     'Модель виртуального устройства, которую утилита сообщает Apple. В списке — ноутбуки с поддержкой Configurator 2.21, от новых к старым. Смена модели создаёт новое устройство после подтверждения.',
   deviceSoftwareHelp:
@@ -90,6 +93,9 @@ export const en: typeof ru = {
     'Identifies the virtual device this utility presents to Apple. Generated automatically and kept across restarts; replaced when changing the model or using “Create a new device”.',
   deviceGuidHelp:
     'A short identifier for the same virtual device, used for requests and downloads. Derived from the device ID and changes with it.',
+  deviceName: 'Device name',
+  deviceNameHelp:
+    'Name of the virtual device reported to Apple during machine authorization. Derived from the device ID and model, and changes with them.',
   deviceModelHelp:
     'The virtual device model reported to Apple. The list includes notebooks supporting Configurator 2.21, from newest to oldest. Changing the model creates a new device after confirmation.',
   deviceSoftwareHelp:

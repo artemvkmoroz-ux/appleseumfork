@@ -156,7 +156,8 @@ func (s Service) exchange(ctx context.Context, username string, cpd map[string]a
 	if s.Http == nil || s.Http.Jar == nil || len(username) == 0 || len(username) > maxUsernameLength {
 		return nil, Status{}, errors.New("grandslam: shared HTTP client, cookie jar and username required")
 	}
-	headers, err := s.headers(cpd)
+	reqCtx := httpx.WithProfile(ctx, httpx.AuthKit)
+	headers, err := s.headers(reqCtx, cpd)
 	if err != nil {
 		return nil, Status{}, err
 	}
@@ -171,7 +172,7 @@ func (s Service) exchange(ctx context.Context, username string, cpd map[string]a
 	if len(body) > maxServiceBody {
 		return nil, Status{}, errors.New("grandslam: request too large")
 	}
-	req, err := http.NewRequestWithContext(httpx.WithProfile(ctx, httpx.AuthKit), http.MethodPost, serviceUrl, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, serviceUrl, bytes.NewReader(body))
 	if err != nil {
 		return nil, Status{}, err
 	}
@@ -197,7 +198,7 @@ func (s Service) exchange(ctx context.Context, username string, cpd map[string]a
 	return response, status, decodeErr
 }
 
-func (s Service) headers(cpd map[string]any) (http.Header, error) {
+func (s Service) headers(ctx context.Context, cpd map[string]any) (http.Header, error) {
 	if cpd["svct"] != "itunesstore" || cpd["capp"] != "Apple Configurator" || cpd["cbid"] != "com.apple.configurator.ui" {
 		return nil, errors.New("grandslam: Configurator service context required")
 	}
@@ -214,7 +215,8 @@ func (s Service) headers(cpd map[string]any) (http.Header, error) {
 		return true
 	}
 
-	if !valid(s.Metadata.ClientInfo) || !valid(s.Metadata.Language) {
+	userAgent := httpx.UserAgentFor(ctx)
+	if !valid(userAgent) || !valid(s.Metadata.ClientInfo) || !valid(s.Metadata.Language) {
 		return nil, errors.New("grandslam: invalid client description or language")
 	}
 	headers := http.Header{}
@@ -227,7 +229,7 @@ func (s Service) headers(cpd map[string]any) (http.Header, error) {
 	}
 	// AuthKit headers must use the same device snapshot as CPD.
 	for key, value := range map[string]string{
-		"User-Agent": httpx.AuthKit.UserAgent(), "Accept": "*/*",
+		"User-Agent": userAgent, "Accept": "*/*",
 		"Accept-Encoding": "gzip, deflate, br", "Accept-Language": s.Metadata.Language,
 		"Content-Type": "text/x-xml-plist", "Connection": "keep-alive",
 		"X-MMe-Client-Info":       s.Metadata.ClientInfo,
@@ -249,15 +251,23 @@ func decodeResponse(raw []byte) (map[string]any, Status, error) {
 		return nil, Status{}, errors.New("grandslam: invalid response plist")
 	}
 	wire, _ := envelope.Response["Status"].(map[string]any)
+	status, err := ParseStatus(wire)
+	if err != nil {
+		return nil, Status{}, err
+	}
+	return envelope.Response, status, nil
+}
+
+func ParseStatus(wire map[string]any) (Status, error) {
 	code, ok := plistutil.Int64(wire["ec"])
 	if !ok {
-		return nil, Status{}, errors.New("grandslam: missing or invalid server status")
+		return Status{}, errors.New("grandslam: missing or invalid server status")
 	}
 	status := Status{Code: code}
 	if value, exists := wire["hsc"]; exists {
 		status.ServerStatus, ok = plistutil.Int64(value)
 		if !ok || status.ServerStatus < 0 || status.ServerStatus > 999 {
-			return nil, Status{}, errors.New("grandslam: invalid inner HTTP status")
+			return Status{}, errors.New("grandslam: invalid inner HTTP status")
 		}
 	}
 	for key, target := range map[string]*string{
@@ -267,11 +277,11 @@ func decodeResponse(raw []byte) (map[string]any, Status, error) {
 		if value, present := wire[key]; present {
 			*target, ok = value.(string)
 			if !ok {
-				return nil, Status{}, errors.New("grandslam: invalid server status field")
+				return Status{}, errors.New("grandslam: invalid server status field")
 			}
 		}
 	}
-	return envelope.Response, status, nil
+	return status, nil
 }
 
 // Authenticate verifies SRP; a missing PET means 2FA is still required.

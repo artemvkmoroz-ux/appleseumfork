@@ -6,10 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/ams"
 	"github.com/hyperion-cs/appleseum/applekit/internal/grandslam"
 	"github.com/hyperion-cs/appleseum/applekit/internal/httpx"
+)
+
+const (
+	midServiceProvisioningStatus = 433
 )
 
 // LoginError must contain only allowlisted metadata, never free-form server text or secrets.
@@ -67,27 +72,32 @@ func NewLoginError(stage string, err error) *LoginError {
 		result.Status = status.HttpStatus
 		result.Failure = fmt.Sprint(status.Code)
 		result.Message = fmt.Sprintf("hsc_%d", status.ServerStatus)
-		result.Reason = "unrecognized_result"
-	case errors.As(err, &httpError):
-		result.Status = httpError.StatusCode
-		result.Reason = "upstream_http"
-	case errors.As(err, &native):
-		result.Status = native.Status
-		result.Reason = native.Reason
-		if native.ResultCode != nil {
-			result.Failure = fmt.Sprint(*native.ResultCode)
-		}
-	}
-	if errors.As(err, &status) {
 		switch {
 		case status.DeviceData != "" || status.ServerStatus == 434:
 			result.Reason = "device_verification_required"
+		case stage == "idms_provisioning" && (status.HttpStatus == midServiceProvisioningStatus || status.HttpStatus == http.StatusOK):
+			result.Reason = "device_provisioning_rejected"
 		case stage == "grandslam" && (status.Code == -20_970 || status.Code == -20_101):
 			result.Reason = "account_credentials_rejected"
 		case stage == "grandslam" && errors.Is(err, grandslam.ErrPasswordRejected):
 			result.Reason = "password_rejected"
 		case stage == "verification" && errors.Is(err, grandslam.ErrVerificationCodeRejected):
 			result.Reason = "verification_code_rejected"
+		default:
+			result.Reason = "unrecognized_result"
+		}
+	case errors.As(err, &httpError):
+		result.Status = httpError.StatusCode
+		if stage == "idms_provisioning" && httpError.StatusCode == midServiceProvisioningStatus {
+			result.Reason = "device_provisioning_rejected"
+		} else {
+			result.Reason = "upstream_http"
+		}
+	case errors.As(err, &native):
+		result.Status = native.Status
+		result.Reason = native.Reason
+		if native.ResultCode != nil {
+			result.Failure = fmt.Sprint(*native.ResultCode)
 		}
 	}
 	return result

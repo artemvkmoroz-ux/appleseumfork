@@ -560,6 +560,7 @@ export interface DeviceProfile {
   defaults: DeviceSettings
   id: string
   guid: string
+  machineName: string
   clientVersion: string
 }
 export interface StoreRepoSummary {

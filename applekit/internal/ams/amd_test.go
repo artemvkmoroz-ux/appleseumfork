@@ -125,6 +125,57 @@ func TestAmdActionRejectsMalformedHeaders(t *testing.T) {
 	}
 }
 
+type fakeSynchronizableAmdProvider struct {
+	fakeAmdProvider
+	syncSim []byte
+}
+
+func (p *fakeSynchronizableAmdProvider) SynchronizeAmd(sim []byte) (machineId, clientData []byte, err error) {
+	p.syncSim = bytes.Clone(sim)
+	return bytes.Repeat([]byte{0x55}, 60), bytes.Repeat([]byte{0x66}, 117), nil
+}
+
+func TestAmdActionSmHandlesSyncStateRpAndOk(t *testing.T) {
+	metadata := RequestContext{Actor: Configurator, Storefront: "143517-2,34", Language: "en-RU", UtcOffsetSeconds: 10_800}
+	for _, tc := range []struct {
+		name       string
+		syncState  string
+		wantErased int
+	}{
+		{"rp erases amd", "RP", 1},
+		{"ok keeps amd", "OK", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &fakeSynchronizableAmdProvider{fakeAmdProvider: fakeAmdProvider{provisioned: true}}
+			controller := &AmdController{Bag: Bag{AMDSyncURL: "https://auth.itunes.apple.com/auth/v1/otp/1.5/sync"}, Provider: provider}
+			reply, err := applebackemu.PlistResponse(map[string]any{"syncState": tc.syncState})
+			if err != nil {
+				t.Fatal(err)
+			}
+			syncStep, err := applebackemu.PlistRequest(
+				"https://auth.itunes.apple.com/auth/v1/otp/1.5/sync",
+				map[string]any{
+					"clientData": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x66}, 117)),
+					"machineId":  base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x55}, 60)),
+				},
+				http.Header{"Content-Type": {"application/x-apple-plist"}},
+				reply,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := nativeFixture(t, applebackemu.InMemory, syncStep).Client()
+			header := make(http.Header)
+			header.Set("X-Apple-AMD-Action", "SM")
+			header.Set("X-Apple-AMD-Data", base64.StdEncoding.EncodeToString([]byte("synthetic-sim")))
+			handled, err := controller.HandleAction(context.Background(), client, metadata, header, "001122334455", time.Now())
+			if err != nil || !handled || provider.erased != tc.wantErased {
+				t.Fatalf("SM(%s): handled=%v erased=%d err=%v", tc.syncState, handled, provider.erased, err)
+			}
+		})
+	}
+}
+
 func TestAuthenticateNativeStopsBeforeFinalAmdAction(t *testing.T) {
 	credentials, device, options := validNativeInput()
 	device.Amd, device.AmdMachineId = "", ""

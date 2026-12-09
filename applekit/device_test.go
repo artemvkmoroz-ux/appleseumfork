@@ -379,3 +379,53 @@ func TestInstallationReusesParsedIdmsWithoutPersistingCache(t *testing.T) {
 		t.Fatal("cache changed after restore")
 	}
 }
+
+func TestMergeIdmsProvisioningUpdatesFreshMatchingDeviceOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "device.json")
+	a, err := NewAuthenticator(AuthenticatorOptions{StatePath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := a.Device(); err != nil || p.IdmsProvisioned {
+		t.Fatalf("unexpected initial profile: %+v, err=%v", p, err)
+	}
+	base, err := fileDeviceStore(path).Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawIdms := append([]byte("IDM1"), testfixture.Load(t).Idms.Record...)
+
+	src := base
+	src.Uuid[0] ^= 255
+	src.Idms = rawIdms
+	src.IdmsGeneration = idmsProvisioningGeneration
+	src.Routing = 17_106_176
+	if MergeIdmsProvisioning(&base, src) {
+		t.Fatal("merged IdMS from mismatched Uuid")
+	}
+
+	src.Uuid = base.Uuid
+	src.IdmsGeneration = idmsProvisioningGeneration - 1
+	if MergeIdmsProvisioning(&base, src) {
+		t.Fatal("merged obsolete IdmsGeneration")
+	}
+
+	src.IdmsGeneration = idmsProvisioningGeneration
+	if !MergeIdmsProvisioning(&base, src) {
+		t.Fatal("rejected valid newer IdMS provisioning")
+	}
+	src.Idms[4] ^= 255
+	if err := fileDeviceStore(path).Save(base); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewAuthenticator(AuthenticatorOptions{StatePath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := reloaded.Device(); err != nil || !p.IdmsProvisioned {
+		t.Fatalf("merged IdMS was not recognized as provisioned: %+v, err=%v", p, err)
+	}
+	if MergeIdmsProvisioning(&base, src) {
+		t.Fatal("overwrote equal IdmsGeneration")
+	}
+}

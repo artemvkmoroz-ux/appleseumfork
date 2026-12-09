@@ -20,11 +20,12 @@ import (
 )
 
 type oneTimeDrmState struct {
-	auth    *applekit.Authenticator
-	store   *memoryDeviceStore
-	appleId string
-	expires time.Time
-	timer   *time.Timer
+	auth         *applekit.Authenticator
+	store        *memoryDeviceStore
+	baseDeviceId string
+	appleId      string
+	expires      time.Time
+	timer        *time.Timer
 }
 
 func (w *Workspace) oneTimePending() bool {
@@ -132,6 +133,7 @@ func (w *Workspace) OneTimeDrmLogin(ctx context.Context, input wire.OneTimeDrmLo
 
 	var auth *applekit.Authenticator
 	var store *memoryDeviceStore
+	var baseDeviceId string
 	var attemptEpoch uint64
 	w.mu.Lock()
 	if input.Code != "" {
@@ -142,12 +144,16 @@ func (w *Workspace) OneTimeDrmLogin(ctx context.Context, input wire.OneTimeDrmLo
 		}
 		auth = w.oneTime.auth
 		store = w.oneTime.store
+		baseDeviceId = w.oneTime.baseDeviceId
 		w.oneTimeEpoch++
 		attemptEpoch = w.oneTimeEpoch
 		w.mu.Unlock()
 	} else {
 		w.cancelOneTimeLocked()
 		baseDevice := w.device
+		if baseDevice != nil {
+			baseDeviceId = baseDevice.Id()
+		}
 		attemptEpoch = w.oneTimeEpoch
 		w.mu.Unlock()
 
@@ -193,6 +199,7 @@ func (w *Workspace) OneTimeDrmLogin(ctx context.Context, input wire.OneTimeDrmLo
 	}()
 
 	client, err := w.r.cfg.Apple.SignIn(authCtx, auth, email, input.Password, input.Code)
+	w.persistOneTimeIdms(baseDeviceId, store)
 	if err != nil {
 		code := account.LoginFailure(err)
 		rawlog.Log("drm one-time login sign_in code=%s error=%s", code, rawlog.Error(err))
@@ -215,11 +222,12 @@ func (w *Workspace) OneTimeDrmLogin(ctx context.Context, input wire.OneTimeDrmLo
 				w.mu.Unlock()
 			})
 			w.oneTime = oneTimeDrmState{
-				auth:    auth,
-				store:   store,
-				appleId: email,
-				expires: time.Now().Add(oneTimeChallengeTtl),
-				timer:   timer,
+				auth:         auth,
+				store:        store,
+				baseDeviceId: baseDeviceId,
+				appleId:      email,
+				expires:      time.Now().Add(oneTimeChallengeTtl),
+				timer:        timer,
 			}
 			w.mu.Unlock()
 			return wire.DrmKeySummary{}, code
@@ -256,7 +264,7 @@ func (w *Workspace) OneTimeDrmLogin(ctx context.Context, input wire.OneTimeDrmLo
 	}
 	w.mu.Unlock()
 
-	fetched, err := fetcher.FetchFairPlayKeys(authCtx, auth, client, drmMachineName)
+	fetched, err := fetcher.FetchFairPlayKeys(authCtx, auth, client)
 	defer fetched.Clear()
 	if err != nil {
 		_, code := classifyDrmFetchFailure(err)
@@ -277,4 +285,36 @@ func (w *Workspace) OneTimeDrmLogin(ctx context.Context, input wire.OneTimeDrmLo
 	}
 	rawlog.Log("drm one-time login ready keys=%d", len(summary.KeyIds))
 	return summary, nil
+}
+
+// persistOneTimeIdms caches newly provisioned IdMS state back onto the workspace's
+// persisted device when its identity matches and renews the main authenticator so it
+// sees the updated state without repeating MidService provisioning.
+func (w *Workspace) persistOneTimeIdms(deviceId string, store *memoryDeviceStore) {
+	if deviceId == "" || store == nil || w.ctx.Err() != nil {
+		return
+	}
+	rec, err := store.Load()
+	if err != nil || len(rec.Idms) == 0 {
+		return
+	}
+	deviceLock := w.r.deviceLock(deviceId)
+	if !deviceLock.TryLock() {
+		return
+	}
+	defer deviceLock.Unlock()
+	target := w.r.db.Device(deviceId, w.Id)
+	current, err := target.Load()
+	if err != nil || !applekit.MergeIdmsProvisioning(&current, rec) {
+		return
+	}
+	if err := target.Save(current); err != nil {
+		rawlog.Log("drm one-time login persist_idms error=%s", rawlog.Error(err))
+		return
+	}
+	w.mu.Lock()
+	if w.device != nil && w.device.Id() == deviceId && !w.login.busy && (w.auth == nil || !w.auth.VerificationPending()) {
+		w.r.cfg.Report("device_reload", w.renewAuthenticator())
+	}
+	w.mu.Unlock()
 }

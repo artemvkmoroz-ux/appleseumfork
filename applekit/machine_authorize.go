@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/ams"
@@ -24,6 +25,9 @@ func (a *Authenticator) prepareMachineAuthorizationWithPayload(ctx context.Conte
 	defer a.mu.Unlock()
 	if err := a.loadState(); err != nil {
 		return nil, nil, emptyPayload, emptyHardware, 0, err
+	}
+	if strings.TrimSpace(machineName) == "" {
+		machineName = deviceMachineName(a.state.Uuid, a.options.Model)
 	}
 	if a.state.guid() != c.s.Account.Guid || len(a.state.Idms) == 0 {
 		return nil, nil, emptyPayload, emptyHardware, 0, errors.New("machine authorization device does not match the Store session")

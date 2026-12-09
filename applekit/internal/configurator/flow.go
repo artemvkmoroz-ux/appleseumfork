@@ -162,6 +162,7 @@ func (f *Flow) AuthenticatePassword(ctx context.Context, appleId, password strin
 	if f == nil || f.deps.authenticate == nil {
 		return Authentication{}, errors.New("configurator: nil flow")
 	}
+	ctx = httpx.WithPlatform(ctx, f.context.Platform)
 	if err := f.refresh(); err != nil {
 		return Authentication{}, stageError("device", err)
 	}
@@ -203,6 +204,7 @@ func (f *Flow) RequestVerificationCode(ctx context.Context, pending *Verificatio
 	if err := f.refresh(); err != nil {
 		return stageError("device", err)
 	}
+	ctx = httpx.WithPlatform(ctx, f.context.Platform)
 	if err := f.deps.requestCode(ctx, f.http, f.metadata(), pending.session, cloneMap(f.device.Cpd)); err != nil {
 		return stageError("verification_request", err)
 	}
@@ -226,6 +228,7 @@ func (f *Flow) CompleteVerification(ctx context.Context, pending *Verification, 
 	if err := f.refresh(); err != nil {
 		return nil, stageError("device", err)
 	}
+	ctx = httpx.WithPlatform(ctx, f.context.Platform)
 	if err := f.deps.verifyCode(ctx, f.http, f.metadata(), pending.session, cloneMap(f.device.Cpd), code); err != nil {
 		if errors.Is(err, grandslam.ErrVerificationCodeRejected) {
 			pending.used = false

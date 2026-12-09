@@ -8,12 +8,35 @@ main() {
   releases_url=https://github.com/$repo/releases
   release_type=${APPLESEUM_RELEASE_TYPE:-prod}
   fail() { printf '%s\n' "$*" >&2; exit 1; }
-  download() {
+  download_with_mode() (
+    url=$1 out=$2 progress=$3
     case "$downloader" in
-      curl) curl -fsSL --retry 3 -o "$2" "$1" ;;
-      wget) wget -q -O "$2" "$1" ;;
+      curl)
+        if [ "$progress" = true ] && [ -t 2 ]; then
+          curl -fL --progress-bar --retry 3 -o "$out" "$url"
+        else
+          curl -fsSL --retry 3 -o "$out" "$url"
+        fi
+        ;;
+      wget)
+        attempt=0
+        while :; do
+          rm -f -- "$out"
+          if [ "$progress" = true ] && [ -t 2 ]; then
+            if wget -O "$out" "$url"; then exit 0; fi
+          else
+            if wget -q -O "$out" "$url"; then exit 0; fi
+          fi
+          attempt=$((attempt + 1))
+          if [ "$attempt" -ge 4 ]; then exit 1; fi
+          printf 'Download failed; retrying (%d/3)...\n' "$attempt" >&2
+          sleep "$attempt"
+        done
+        ;;
     esac
-  }
+  )
+  download() { download_with_mode "$1" "$2" false; }
+  download_archive() { download_with_mode "$1" "$2" true; }
   sha256() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi
   }
@@ -120,7 +143,12 @@ main() {
   if [ "$release_type" = prod ]; then tag=${archive%-"$target".tar.gz}; fi
   if [ "$updating" = true ]; then action=Updating; else action=Installing; fi
   printf '%s %s (%s)\n' "$action" "$tag" "$target"
-  download "$releases_url/download/$tag/$archive" "$tmp_dir/$archive" || fail "Could not download $archive"
+  if ! download_archive "$releases_url/download/$tag/$archive" "$tmp_dir/$archive"; then
+    if [ "$downloader" = wget ] && [ "$target" = ios-ish ]; then
+      printf "Hint: on iSH, install curl ('apk add curl') and run the installer again.\n" >&2
+    fi
+    fail "Could not download $archive"
+  fi
   actual=$(sha256 "$tmp_dir/$archive") || fail 'sha256sum or shasum is required'
   [ "${actual%% *}" = "$expected" ] || fail 'Checksum mismatch; the existing installation was not changed'
 

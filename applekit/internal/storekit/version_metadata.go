@@ -40,7 +40,7 @@ func (s *Session) VersionInfo(ctx context.Context, appId int64, versionId string
 	}
 	// Keep the session's HTTPS connection pool across versions.
 	client := &http.Client{Transport: s.Client.Transport, Jar: s.Client.Jar}
-	return readRemoteVersion(httpx.WithProfile(ctx, httpx.Configurator), client, asString(item["URL"]), progress)
+	return readRemoteVersion(httpx.WithPlatform(httpx.WithProfile(ctx, httpx.Configurator), s.Platform()), client, asString(item["URL"]), progress)
 }
 
 type ipaRangeReader struct {
@@ -72,7 +72,7 @@ func (r *ipaRangeReader) fetch(start, end int64) ([]byte, int64, error) {
 	}
 	req.Header.Set("Range", rangeHeader)
 	req.Header.Set("Accept-Encoding", "identity")
-	req.Header.Set("User-Agent", DefDownloadUserAgent)
+	req.Header.Set("User-Agent", httpx.UserAgentFor(r.ctx))
 	res, err := r.client.Do(req)
 	if err != nil {
 		return nil, 0, err

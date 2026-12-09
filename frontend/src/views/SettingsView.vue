@@ -95,6 +95,13 @@ await device.load()
             </div>
             <div class="profile-field">
               <dt>
+                {{ t.deviceName }}
+                <FieldHelp :label="t.deviceName" :text="t.deviceNameHelp" />
+              </dt>
+              <dd>{{ device.profile.machineName }}</dd>
+            </div>
+            <div class="profile-field">
+              <dt>
                 {{ t.deviceSoftware }}
                 <FieldHelp :label="t.deviceSoftware" :text="t.deviceSoftwareHelp" />
               </dt>
@@ -232,7 +239,7 @@ await device.load()
 }
 @media (min-width: 960px) {
   .device-details {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.85fr) minmax(0, 1.25fr) minmax(0, 0.85fr);
   }
 }
 .device-footer {

@@ -18,12 +18,12 @@ func TestDownloadProductValidation(t *testing.T) {
 		t.Run(mutation, func(t *testing.T) {
 			step, err := DownloadProduct(DownloadOptions{
 				Endpoint: "https://buy.itunes.apple.com/download?route=fixture", Guid: "001122AABBCC", Dsid: "123", Token: "synthetic-token", Storefront: "143517-2,34",
-				AppId: 123, Version: "7", Keybag: "synthetic-keybag", Serial: "AQIDBAU=", Authorized: true,
+				AppId: 123, Version: "7", Keybag: "synthetic-keybag", Serial: "C02TEST123", Authorized: true,
 			}, Response{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			body := map[string]any{"creditDisplay": "", "guid": "001122AABBCC", "kbsync": "synthetic-keybag", "salableAdamId": "123", "serialNumber": "AQIDBAU=", "externalVersionId": "7", "hasBeenAuthedForBuy": "true"}
+			body := map[string]any{"creditDisplay": "", "guid": "001122AABBCC", "kbsync": "synthetic-keybag", "salableAdamId": "123", "serialNumber": "C02TEST123", "externalVersionId": "7", "hasBeenAuthedForBuy": "true"}
 			endpoint := "https://buy.itunes.apple.com/download?guid=001122AABBCC&route=fixture"
 			switch mutation {
 			case "query":
@@ -37,7 +37,7 @@ func TestDownloadProductValidation(t *testing.T) {
 			case "keybag":
 				body["kbsync"] = "other-keybag"
 			case "serial":
-				body["serialNumber"] = "invalid"
+				body["serialNumber"] = "C02IEST123"
 			case "extra field":
 				body["unexpected"] = true
 			}

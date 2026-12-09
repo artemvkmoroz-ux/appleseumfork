@@ -44,3 +44,27 @@ func TestAccountProfileAuthenticationRejectionIsScoped(t *testing.T) {
 		t.Fatal("lost scoped profile rejection", err)
 	}
 }
+
+func TestFinanceJsonUsesSessionLanguageAndDefaults(t *testing.T) {
+	ctx := catalogContext()
+	defStep, err := applebackemu.PurchaseSettings(ctx, []int{2_026})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := catalogBackend(t, applebackemu.InMemory, defStep)
+	var out map[string]any
+	if err := s.financeJson(context.Background(), "https://ph2.itunes.apple.com/settings", nil, &out, "settings"); err != nil {
+		t.Fatal(err)
+	}
+
+	customStep, err := applebackemu.PurchaseSettings(ctx, []int{2_026})
+	if err != nil {
+		t.Fatal(err)
+	}
+	customStep.Header.Set("Accept-Language", "ru-ru")
+	sCustom, _ := catalogBackend(t, applebackemu.InMemory, customStep)
+	sCustom.metadata.Language = "ru-ru"
+	if err := sCustom.financeJson(context.Background(), "https://ph2.itunes.apple.com/settings", nil, &out, "settings"); err != nil {
+		t.Fatal(err)
+	}
+}

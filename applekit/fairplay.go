@@ -64,9 +64,6 @@ func (a *Authenticator) FetchFairPlayKeys(ctx context.Context, c *Client, machin
 	if c == nil || c.s == nil || c.s.Client == nil {
 		return FairPlayAccountKeys{}, errors.New("fairplay: nil client")
 	}
-	if strings.TrimSpace(machineName) == "" {
-		machineName = "Mac"
-	}
 	secrets, err := c.SessionSecrets()
 	if err != nil {
 		return FairPlayAccountKeys{}, err

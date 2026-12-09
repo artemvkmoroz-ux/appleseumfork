@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io/fs"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/hyperion-cs/appleseum/applekit/internal/cryptoutil"
 	"github.com/hyperion-cs/appleseum/applekit/internal/testfixture"
 )
 
@@ -72,7 +75,7 @@ func TestAmdProvisioningCommitsExactRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Unix(d.Time, 0)
-	pending, err := state.BeginAmd(p.Spim, at)
+	pending, err := state.beginAmdDeterministic(p.Spim, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +115,48 @@ func TestAmdProvisioningCommitsExactRecord(t *testing.T) {
 	}
 }
 
+func TestAmdRandomizedProvisioning(t *testing.T) {
+	d := testfixture.Load(t)
+	p := d.Amd
+	at := time.Unix(d.Time, 0)
+	firstState, err := NewAmd(d.Uuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstPending, err := firstState.BeginAmd(p.Spim, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer firstPending.Abort()
+
+	secondState, err := NewAmd(d.Uuid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondPending, err := secondState.BeginAmd(p.Spim, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer secondPending.Abort()
+
+	firstCpim := firstPending.ClientData()
+	secondCpim := secondPending.ClientData()
+	if len(firstCpim) != 260 || binary.BigEndian.Uint32(firstCpim) != 4 || binary.BigEndian.Uint32(firstCpim[20:]) != 144 {
+		t.Fatalf("unexpected AMD CPIM framing: len=%d", len(firstCpim))
+	}
+	if bytes.Equal(firstCpim, secondCpim) || bytes.Equal(firstCpim[4:20], secondCpim[4:20]) || bytes.Equal(firstCpim, p.Cpim) {
+		t.Fatal("BeginAmd did not randomize CPIM")
+	}
+	ptm := synthesizeProvisioningPtm(t, firstPending.(*amdProvisioningSession).session, p.Ptm, p.TrustKey)
+	if err := firstPending.Finish(ptm, p.TrustKey); err != nil {
+		t.Fatal(err)
+	}
+	headers, err := firstState.HeadersAmd(at)
+	if err != nil || len(headers.MachineId) != 60 || len(headers.Otp) != 24 {
+		t.Fatal("randomized AMD headers failed", err)
+	}
+}
+
 func TestAmdProvisioningCannotCommitAfterAbortEraseOrNewStart(t *testing.T) {
 	for _, operation := range []string{"abort", "erase", "supersede", "bad-finish"} {
 		t.Run(operation, func(t *testing.T) {
@@ -120,7 +165,7 @@ func TestAmdProvisioningCannotCommitAfterAbortEraseOrNewStart(t *testing.T) {
 			state, _ := NewAmd(hostUuid)
 			at := time.Unix(d.Time, 0)
 			spim := d.Amd.Spim
-			pending, err := state.BeginAmd(spim, at)
+			pending, err := state.beginAmdDeterministic(spim, at)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -132,7 +177,7 @@ func TestAmdProvisioningCannotCommitAfterAbortEraseOrNewStart(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "supersede":
-				newer, err := state.BeginAmd(spim, at)
+				newer, err := state.beginAmdDeterministic(spim, at)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -161,5 +206,30 @@ func TestAmdStateRejectsForeignRecords(t *testing.T) {
 	encoded = append(encoded, raw[:]...)
 	if _, err := ParseAmd(encoded); err == nil {
 		t.Fatal("IdMS record accepted as AMD state")
+	}
+}
+
+func TestAmdStreamDerivationMatchesFrozenAssetAndVariesWithStream(t *testing.T) {
+	streamData := frozenAmdStreamData(t)
+	stream, prefix := deriveAmdStream(streamData)
+	frozen := cryptoutil.ReadAsset[struct {
+		Prefix [64]byte
+		Stream [16]byte
+	}](os.DirFS(".").(fs.ReadFileFS), "testdata/amd-otp.bin")
+	if stream != frozen.Stream || prefix != frozen.Prefix {
+		t.Fatal("derived AMD stream or prefix differs from frozen amd-otp.bin")
+	}
+
+	alteredStreamData := streamData
+	alteredStreamData[0] ^= 1
+	alteredStream, alteredPrefix := deriveAmdStream(alteredStreamData)
+	if alteredStream == stream || alteredPrefix == prefix {
+		t.Fatal("AMD stream derivation ignored streamData change")
+	}
+	d := testfixture.Load(t)
+	keyData := [272]byte(fixtureRecordField(t, d.Amd.Record, keyDataTag, 272))
+	counter := uint32(d.Time / 30)
+	if bytes.Equal(newAmdOtp(keyData, streamData).generate(counter), newAmdOtp(keyData, alteredStreamData).generate(counter)) {
+		t.Fatal("AMD OTP ignored streamData change")
 	}
 }
