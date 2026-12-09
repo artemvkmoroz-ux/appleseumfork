@@ -11,6 +11,8 @@ import (
 	"os"
 	"slices"
 	"time"
+
+	"github.com/hyperion-cs/appleseum/applekit/internal/zipnorm"
 )
 
 const (
@@ -396,7 +398,7 @@ func computeTailSplit(idx zipIndex, removeSet map[string]bool) (prefixEnd int64,
 
 func buildZipTail(prefixEnd int64, kept []zipCdEntry, addEntries []OverlayEntry, modTime time.Time) ([]byte, error) {
 	// Preserve caller entry order so AppleseumManifest.json remains the final entry when appended last.
-	dosTime, dosDate := toMsDosTime(modTime)
+	dosTime, dosDate := zipnorm.ToMsDosTime(modTime)
 
 	var out []byte
 	var addedCd []byte
@@ -412,7 +414,7 @@ func buildZipTail(prefixEnd int64, kept []zipCdEntry, addEntries []OverlayEntry,
 		localOffset := prefixEnd + int64(len(out))
 		crc := crc32.ChecksumIEEE(entry.Body)
 		var flags uint16
-		if !isAsciiName(entry.Name) {
+		if !zipnorm.IsAsciiName(entry.Name) {
 			flags = zipFlagUtf8
 		}
 		size32 := uint32(len(entry.Body))
@@ -507,24 +509,4 @@ func buildZipTail(prefixEnd int64, kept []zipCdEntry, addEntries []OverlayEntry,
 	out = binary.LittleEndian.AppendUint32(out, eocdOff)
 	out = binary.LittleEndian.AppendUint16(out, 0)
 	return out, nil
-}
-
-func isAsciiName(name string) bool {
-	for i := range len(name) {
-		if name[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
-}
-
-func toMsDosTime(t time.Time) (uint16, uint16) {
-	if t.IsZero() {
-		return 0, 0
-	}
-	t = t.UTC()
-	year := max(t.Year(), 1_980)
-	dosDate := uint16(((year - 1_980) << 9) | (int(t.Month()) << 5) | t.Day())
-	dosTime := uint16((t.Hour() << 11) | (t.Minute() << 5) | (t.Second() / 2))
-	return dosTime, dosDate
 }

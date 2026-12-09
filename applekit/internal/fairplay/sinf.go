@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 const (
@@ -215,12 +216,15 @@ func (r *SinfRecipe) Clear() {
 	r.Righ = nil
 }
 
-// CleanRigh clones a SINF righ atom, clears tran, and sets hi32 for targetDsid.
+// CleanRigh clones a SINF righ atom, clears tran, and sets or inserts hi32 for targetDsid.
 func CleanRigh(src []byte, targetDsid uint64) ([]byte, error) {
 	if len(src) < sinfMinRighBytes || len(src)%8 != 0 {
 		return nil, fmt.Errorf("fairplay: invalid righ length %d", len(src))
 	}
 	out := bytes.Clone(src)
+	foundHi32 := false
+	modeEnd := -1
+	firstOpaque := -1
 	for off := 0; off < len(out); off += 8 {
 		tag := string(out[off : off+4])
 		switch tag {
@@ -228,9 +232,40 @@ func CleanRigh(src []byte, targetDsid uint64) ([]byte, error) {
 			binary.BigEndian.PutUint32(out[off+4:off+8], 0)
 		case "hi32":
 			binary.BigEndian.PutUint32(out[off+4:off+8], uint32(targetDsid>>32))
+			foundHi32 = true
+		case "mode":
+			modeEnd = off + 8
+		default:
+			if firstOpaque < 0 && hasNonAsciiByte(out[off:off+4]) {
+				firstOpaque = off
+			}
+		}
+	}
+	if !foundHi32 {
+		if hi := uint32(targetDsid >> 32); hi != 0 {
+			insertAt := len(out)
+			switch {
+			case modeEnd >= 0:
+				insertAt = modeEnd
+			case firstOpaque >= 0:
+				insertAt = firstOpaque
+			}
+			var pair [8]byte
+			copy(pair[:4], "hi32")
+			binary.BigEndian.PutUint32(pair[4:8], hi)
+			out = slices.Insert(out, insertAt, pair[:]...)
 		}
 	}
 	return out, nil
+}
+
+func hasNonAsciiByte(data []byte) bool {
+	for _, b := range data {
+		if b < 0x20 || b > 0x7e {
+			return true
+		}
+	}
+	return false
 }
 
 // ExtractRecipe decrypts the SINF private body using m, validates its inner atoms,

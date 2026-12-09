@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/hyperion-cs/appleseum/applekit/internal/zipnorm"
 	"howett.net/plist"
 )
 
@@ -170,7 +171,7 @@ func TestReuseStoredZipEntry(t *testing.T) {
 			}
 			var encoded bytes.Buffer
 			output := zip.NewWriter(&encoded)
-			err = reuseZipEntries(context.Background(), archive, output, nil, make([]byte, 32_768))
+			err = zipnorm.ReuseEntries(context.Background(), archive, output, nil, make([]byte, 32_768))
 			if test.crc != checksum {
 				if !errors.Is(err, zip.ErrChecksum) {
 					t.Fatalf("corrupt Stored entry: %v", err)
@@ -239,7 +240,7 @@ func TestReuseZipEntry(t *testing.T) {
 			if mode == "canceled" {
 				cancel()
 			}
-			err = reuseZipEntries(ctx, input, writer, nil, buffer)
+			err = zipnorm.ReuseEntries(ctx, input, writer, nil, buffer)
 			if mode == "bad CRC" {
 				if !errors.Is(err, zip.ErrChecksum) {
 					t.Fatalf("CRC: %v", err)

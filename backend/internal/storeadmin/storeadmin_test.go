@@ -1820,3 +1820,82 @@ func TestBackgroundPushSurvivesCallerCancelAndShutdown(t *testing.T) {
 		t.Fatalf("expected fault.ServerUnavailable after BeginShutdown, got %v", err)
 	}
 }
+
+func TestCheckAndPrepareNormalizesLegacyZipHeaders(t *testing.T) {
+	ctx := context.Background()
+	baseInspect := syntheticZipInspector(t)
+	normInspect := func(ipaPath string) (InspectResult, error) {
+		res, err := baseInspect(ipaPath)
+		if err != nil {
+			return InspectResult{}, err
+		}
+		needNorm, normErr := ipa.NeedsZipNormalization(ipaPath)
+		if normErr != nil {
+			return InspectResult{}, normErr
+		}
+		res.Details.NeedsZipNormalization = needNorm
+		return res, nil
+	}
+
+	rawPath := buildSyntheticStoreIpa(t, syntheticIpaSpec{
+		bundleId:   "com.example.norm",
+		appId:      200_001,
+		name:       "Norm App",
+		artistName: "Norm LLC",
+		version:    "1.0.0",
+		build:      "1",
+		minimumOs:  "15.0",
+		cdHash:     strings.Repeat("d4", 20),
+		iconPng:    makeTestPngBytes(t, color.NRGBA{R: 0x20, G: 0x60, B: 0x90, A: 0xff}),
+	})
+	// Rewrite rawPath with a Store + 0x8 entry so NeedsZipNormalization returns true.
+	var legacyBuf bytes.Buffer
+	zr, err := zip.OpenReader(rawPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(&legacyBuf)
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: f.Name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zr.Close()
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(t.TempDir(), "legacy.ipa")
+	if err := os.WriteFile(legacyPath, legacyBuf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	checkRes, _, err := inspectCandidate(legacyPath, storeindex.Index{}, false, normInspect)
+	if err != nil || !checkRes.Valid || !checkRes.NeedsRepack || len(checkRes.Warnings) == 0 {
+		t.Fatalf("expected valid IPA with ZIP normalization repack warning, got %+v err=%v", checkRes, err)
+	}
+
+	prepared, err := prepareCandidate(ctx, legacyPath, t.TempDir(), "2026-12-09-001", storeindex.Index{}, false, normInspect)
+	if err != nil {
+		t.Fatalf("prepareCandidate: %v", err)
+	}
+	if !prepared.repacked {
+		t.Fatal("expected prepared.repacked=true")
+	}
+	needNormAfter, err := ipa.NeedsZipNormalization(prepared.filePath)
+	if err != nil || needNormAfter {
+		t.Fatalf("NeedsZipNormalization(prepared) = (%v, %v), want (false, nil)", needNormAfter, err)
+	}
+}

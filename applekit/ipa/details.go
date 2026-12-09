@@ -19,6 +19,7 @@ import (
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/bundle"
 	"github.com/hyperion-cs/appleseum/applekit/internal/plistutil"
+	"github.com/hyperion-cs/appleseum/applekit/internal/zipnorm"
 )
 
 const (
@@ -134,6 +135,7 @@ type Details struct {
 	PortableRecipeCount      int
 	ManifestSinfPaths        []string
 	ManifestReplicationCount int
+	NeedsZipNormalization    bool
 	Sinfs                    []SinfDetails
 
 	appPrefix string
@@ -173,6 +175,7 @@ func inspectDetailsAt(ipaPath string, roots *x509.CertPool, now time.Time) (Deta
 		return details, err
 	}
 	defer archive.Close()
+	details.NeedsZipNormalization = zipnorm.NeedsNormalization(&archive.Reader)
 
 	var appPrefix, executableName string
 	var infoPlistFile, codeResourcesFile, profileFile, scManifestFile, itunesMetaFile, portableFile *zip.File

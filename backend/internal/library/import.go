@@ -45,6 +45,11 @@ func inspectImport(ctx context.Context, path string) (ipa.Metadata, int64, error
 		if !errors.Is(err, os.ErrNotExist) {
 			return ipa.Metadata{}, 0, err
 		}
+		if _, repackErr := ipa.RepackIpa(ctx, path, path, ipa.RepackOptions{
+			NormalizeZip: true,
+		}); repackErr != nil {
+			return ipa.Metadata{}, 0, repackErr
+		}
 		stat, statErr := os.Stat(path)
 		if statErr != nil {
 			return ipa.Metadata{}, 0, statErr
@@ -70,6 +75,7 @@ func inspectImport(ctx context.Context, path string) (ipa.Metadata, int64, error
 		CleanMetadata:    true,
 		PortableManifest: manifestBytes,
 		AllowInPlace:     true,
+		NormalizeZip:     true,
 	})
 	clear(manifestBytes)
 	if repackErr != nil {

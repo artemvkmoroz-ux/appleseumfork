@@ -179,3 +179,74 @@ func TestExtractRecipeAndSynthesizeSinfRoundTrip(t *testing.T) {
 		t.Fatal("expected wrong model key to be rejected")
 	}
 }
+
+func TestCleanRighInsertsHi32WhenMissingFor64BitDsid(t *testing.T) {
+	// 80-byte righ without hi32 ending with opaque 8-byte trailer (like Pobeda).
+	righ := make([]byte, 80)
+	tags := []string{"veID", "plat", "aver", "tran", "sing", "song", "tool", "medi", "mode"}
+	for i, tag := range tags {
+		copy(righ[i*8:i*8+4], tag)
+	}
+	binary.BigEndian.PutUint32(righ[3*8+4:3*8+8], 0xdeadbeef)
+	copy(righ[72:76], []byte{0x8a, 0x34, 0x79, 0x5b})
+	binary.BigEndian.PutUint32(righ[76:80], 0xffffffef)
+
+	cleaned, err := CleanRigh(righ, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleaned) != 80 {
+		t.Fatalf("CleanRigh(dsid=0) len = %d, want 80", len(cleaned))
+	}
+	if binary.BigEndian.Uint32(cleaned[3*8+4:3*8+8]) != 0 {
+		t.Fatal("expected tran to be zeroed")
+	}
+
+	// 32-bit target DSID keeps 80 bytes without inserting hi32.
+	low32, err := CleanRigh(cleaned, 0x12345678)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(low32) != 80 {
+		t.Fatalf("CleanRigh(32-bit dsid) len = %d, want 80", len(low32))
+	}
+
+	// 64-bit target DSID inserts hi32 right after mode and before 8a34795b.
+	withHi, err := CleanRigh(cleaned, 0x00000004_12345678)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withHi) != 88 {
+		t.Fatalf("CleanRigh(64-bit dsid) len = %d, want 88", len(withHi))
+	}
+	if string(withHi[72:76]) != "hi32" || binary.BigEndian.Uint32(withHi[76:80]) != 4 {
+		t.Fatalf("unexpected hi32 slot: tag=%q val=%x", string(withHi[72:76]), withHi[76:80])
+	}
+	if !bytes.Equal(withHi[80:84], []byte{0x8a, 0x34, 0x79, 0x5b}) || binary.BigEndian.Uint32(withHi[84:88]) != 0xffffffef {
+		t.Fatalf("expected opaque tail preserved after hi32, got %x", withHi[80:88])
+	}
+
+	// Full SynthesizeSinf round-trip using 80-byte recipe + 64-bit target DSID.
+	var appKey, innerIviv, modelKey [16]byte
+	copy(appKey[:], "fairplay-app-key")
+	copy(innerIviv[:], "inner-iviv-16by!")
+	copy(modelKey[:], "target-model-key")
+	sinfRaw, err := SynthesizeSinf(SinfRecipe{
+		InnerKey:  appKey,
+		InnerIviv: innerIviv,
+		Righ:      cleaned,
+	}, 0x00000004_12345678, 0x12345678, 7, modelKey, "")
+	if err != nil {
+		t.Fatalf("SynthesizeSinf: %v", err)
+	}
+	parsed, err := ParseSinf(sinfRaw)
+	if err != nil {
+		t.Fatalf("ParseSinf: %v", err)
+	}
+	tm := NewIdentityModel(0x12345678, 7, modelKey)
+	defer tm.Clear()
+	gotKey, err := parsed.ContentKey(tm)
+	if err != nil || gotKey != appKey {
+		t.Fatalf("ContentKey = (%x, %v), want %x", gotKey, err, appKey)
+	}
+}

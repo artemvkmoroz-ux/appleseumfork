@@ -142,6 +142,10 @@ func inspectCandidate(ipaPath string, currentIdx storeindex.Index, allowSameVers
 		out.Warnings = append(out.Warnings, "AppleseumManifest.json is not at ZIP tail; will be repacked automatically on add")
 		out.NeedsRepack = true
 	}
+	if d.NeedsZipNormalization {
+		out.Warnings = append(out.Warnings, "ZIP headers need normalization for iOS; will be repacked automatically on add")
+		out.NeedsRepack = true
+	}
 	if res.IconErr != nil {
 		out.Warnings = append(out.Warnings, "app icon could not be extracted")
 	}
@@ -213,6 +217,7 @@ func prepareCandidate(ctx context.Context, srcPath, dstDir, releaseId string, cu
 			RemoveSinfs:      true,
 			CleanMetadata:    true,
 			PortableManifest: manifestRaw,
+			NormalizeZip:     true,
 		}); err != nil {
 			return preparedCandidate{}, err
 		}
