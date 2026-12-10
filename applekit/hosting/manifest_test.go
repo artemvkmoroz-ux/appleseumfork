@@ -12,7 +12,7 @@ import (
 
 func TestInstallationManifestAndLink(t *testing.T) {
 	items := []hosting.ManifestItem{
-		{Metadata: ipa.Metadata{Bundle: "test.example.first", Version: "17", Name: "Приложение <one> & two"}, Url: "http://[::1]:8080/a%20b.ipa?ticket=one&other=two"},
+		{Metadata: ipa.Metadata{Bundle: "test.example.first", Version: "17", Name: "Приложение <one> & two"}, Url: "http://[::1]:8080/a%20b.ipa?ticket=one&other=two", IconUrl: "http://[::1]:8080/packages/share/first.png"},
 		{Metadata: ipa.Metadata{Bundle: "test.example.second", Version: "2.3", Name: "Second"}, Url: "https://apps.example.test/second.ipa"},
 	}
 	body, err := hosting.Manifest(items)
@@ -28,8 +28,9 @@ func TestInstallationManifestAndLink(t *testing.T) {
 				Title   string `plist:"title"`
 			} `plist:"metadata"`
 			Assets []struct {
-				Kind string `plist:"kind"`
-				Url  string `plist:"url"`
+				Kind       string `plist:"kind"`
+				NeedsShine *bool  `plist:"needs-shine"`
+				Url        string `plist:"url"`
 			} `plist:"assets"`
 		} `plist:"items"`
 	}
@@ -41,8 +42,20 @@ func TestInstallationManifestAndLink(t *testing.T) {
 	}
 	for i, want := range items {
 		got := doc.Items[i]
-		if got.Metadata.Bundle != want.Metadata.Bundle || got.Metadata.Version != want.Metadata.Version || got.Metadata.Title != want.Metadata.Name || got.Metadata.Kind != "software" || len(got.Assets) != 1 || got.Assets[0].Kind != "software-package" || got.Assets[0].Url != want.Url {
-			t.Fatalf("manifest app %d: %+v", i, got)
+		if got.Metadata.Bundle != want.Metadata.Bundle || got.Metadata.Version != want.Metadata.Version || got.Metadata.Title != want.Metadata.Name || got.Metadata.Kind != "software" {
+			t.Fatalf("manifest metadata %d: %+v", i, got)
+		}
+		if want.IconUrl == "" {
+			if len(got.Assets) != 1 || got.Assets[0].Kind != "software-package" || got.Assets[0].Url != want.Url {
+				t.Fatalf("manifest assets without icon %d: %+v", i, got.Assets)
+			}
+		} else {
+			if len(got.Assets) != 3 ||
+				got.Assets[0].Kind != "software-package" || got.Assets[0].Url != want.Url ||
+				got.Assets[1].Kind != "display-image" || got.Assets[1].Url != want.IconUrl || got.Assets[1].NeedsShine == nil || *got.Assets[1].NeedsShine ||
+				got.Assets[2].Kind != "full-size-image" || got.Assets[2].Url != want.IconUrl || got.Assets[2].NeedsShine == nil || *got.Assets[2].NeedsShine {
+				t.Fatalf("manifest assets with icon %d: %+v", i, got.Assets)
+			}
 		}
 	}
 	manifest := "https://[::1]:8443/a%20b.plist?ticket=one&label=Пример+two"
@@ -65,6 +78,13 @@ func TestInstallationManifestRejectsIncompleteApps(t *testing.T) {
 		item.Url = raw
 		if _, err := hosting.Manifest([]hosting.ManifestItem{item}); err == nil {
 			t.Errorf("invalid IPA URL accepted: %q", raw)
+		}
+	}
+	for _, raw := range []string{"/a.png", "file:///a.png", "https:///a.png", "https://user@apps.example.test/a.png", "https://apps.example.test/a.png#fragment"} {
+		item := valid
+		item.IconUrl = raw
+		if _, err := hosting.Manifest([]hosting.ManifestItem{item}); err == nil {
+			t.Errorf("invalid icon URL accepted: %q", raw)
 		}
 	}
 	for _, metadata := range []ipa.Metadata{{Version: "1"}, {Bundle: "test.example.app"}} {

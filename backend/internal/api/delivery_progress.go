@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"appleseum/backend/internal/sharing"
 )
@@ -80,4 +81,47 @@ func tracedPath(path, trace string) string {
 	}
 	// Trace IDs are validated ASCII letters and digits, so no escaping is needed.
 	return path + "?trace_id=" + trace
+}
+
+func manifestQueryPath(path, trace, lang string) string {
+	var params []string
+	if trace != "" {
+		params = append(params, "trace_id="+trace)
+	}
+	if lang != "" {
+		params = append(params, "lang="+lang)
+	}
+	if len(params) == 0 {
+		return path
+	}
+	return path + "?" + strings.Join(params, "&")
+}
+
+func parseManifestLangParam(raw string) (string, bool) {
+	switch raw {
+	case "", "ru", "en":
+		return raw, true
+	default:
+		return "", false
+	}
+}
+
+func manifestRequestLang(r *http.Request) string {
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang"))) {
+	case "ru":
+		return "ru"
+	case "en":
+		return "en"
+	}
+	for _, part := range strings.Split(r.Header.Get("Accept-Language"), ",") {
+		tag, _, _ := strings.Cut(part, ";")
+		tag = strings.ToLower(strings.TrimSpace(tag))
+		if tag == "ru" || strings.HasPrefix(tag, "ru-") {
+			return "ru"
+		}
+		if tag == "en" || strings.HasPrefix(tag, "en-") {
+			return "en"
+		}
+	}
+	return "en"
 }

@@ -12,6 +12,12 @@ import (
 type ManifestItem struct {
 	Metadata ipa.Metadata
 	Url      string
+	IconUrl  string
+}
+
+func validAssetUrl(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
 
 // Manifest encodes an OTA installation manifest with explicit IPA URLs.
@@ -22,12 +28,21 @@ func Manifest(items []ManifestItem) ([]byte, error) {
 	}
 	entries := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		u, err := url.Parse(item.Url)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		if !validAssetUrl(item.Url) {
 			return nil, fmt.Errorf("invalid IPA URL")
 		}
 		if item.Metadata.Bundle == "" || item.Metadata.Version == "" {
 			return nil, fmt.Errorf("missing bundle identifier or version")
+		}
+		assets := []map[string]any{{"kind": "software-package", "url": item.Url}}
+		if item.IconUrl != "" {
+			if !validAssetUrl(item.IconUrl) {
+				return nil, fmt.Errorf("invalid icon URL")
+			}
+			assets = append(assets,
+				map[string]any{"kind": "display-image", "needs-shine": false, "url": item.IconUrl},
+				map[string]any{"kind": "full-size-image", "needs-shine": false, "url": item.IconUrl},
+			)
 		}
 		entries = append(entries, map[string]any{
 			"metadata": map[string]string{
@@ -36,7 +51,7 @@ func Manifest(items []ManifestItem) ([]byte, error) {
 				"kind":              "software",
 				"title":             item.Metadata.Name,
 			},
-			"assets": []map[string]string{{"kind": "software-package", "url": item.Url}},
+			"assets": assets,
 		})
 	}
 	return plist.Marshal(map[string]any{"items": entries}, plist.XMLFormat)

@@ -46,7 +46,14 @@ test('install links put the trace inside the encoded manifest URL', () => {
   const manifest = new URL(link.searchParams.get('url')!)
   assert.equal(manifest.pathname, '/manifests/share.plist')
   assert.equal(manifest.searchParams.get('trace_id'), 'abc1234')
+  assert.equal(manifest.searchParams.has('lang'), false)
   assert.equal(new URL(source).searchParams.get('url'), 'https://host.test/manifests/share.plist')
+
+  const localized = new URL(installationLink(source, 'abc1234', 'ru'))
+  assert.equal(localized.searchParams.has('lang'), false)
+  const localizedManifest = new URL(localized.searchParams.get('url')!)
+  assert.equal(localizedManifest.searchParams.get('trace_id'), 'abc1234')
+  assert.equal(localizedManifest.searchParams.get('lang'), 'ru')
 })
 
 test('only explicit installation starts polling; delays and interruptions warn without ending it', async (t) => {
@@ -314,8 +321,9 @@ test('explicit start replaces passive observation and non-manifest links never p
   const passive = installation.observe(source, 'abc1234')
   assert.equal(trace(passive), 'abc1234')
   await setImmediate()
-  const explicit = installation.start(source)
+  const explicit = installation.start(source, 'en')
   assert.notEqual(trace(explicit), 'abc1234')
+  assert.equal(new URL(new URL(explicit).searchParams.get('url')!).searchParams.get('lang'), 'en')
   assert.equal(installation.requested.value, true)
   assert.equal(installation.visible.value, true)
 })

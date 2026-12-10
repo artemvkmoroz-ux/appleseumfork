@@ -227,14 +227,40 @@ func (d *Db) StopShares(ctx context.Context, scope Scope, input wire.Selection) 
 
 type HostedFile struct {
 	Id, Bundle, Version, Name string
+	DisplayName               string
+	Source                    wire.PackageSource
+	SourceStore               string
+	Icon                      string
 	Size                      int64
 }
 
+func scanHostedFile(row scanner) (HostedFile, error) {
+	var f HostedFile
+	return f, row.Scan(&f.Id, &f.Bundle, &f.Version, &f.Name, &f.DisplayName, &f.Source, &f.SourceStore, &f.Icon, &f.Size)
+}
+
+func (d *Db) hostedFileQuery(where string) (string, []any) {
+	dispExpr, dispArgs := d.storeDisplayNameExpr("p")
+	query := `SELECT p.id,p.bundle,p.version,p.name,` + dispExpr + ` AS display_name,
+  CASE WHEN p.source!='' THEN p.source WHEN p.app_id>0 THEN 'appstore' ELSE 'import' END,
+  p.source_store,
+  COALESCE((SELECT a.icon FROM app_assets a WHERE a.account_id=p.account_id AND a.app_id=p.app_id),''),
+  p.size
+ FROM ready_packages p
+ JOIN share_packages sp ON sp.package_id=p.id
+ WHERE ` + where
+	return query, dispArgs
+}
+
 func (d *Db) HostedFiles(ctx context.Context, shareId string) ([]HostedFile, error) {
-	return collect(ctx, d.conn, func(row scanner) (HostedFile, error) {
-		var f HostedFile
-		return f, row.Scan(&f.Id, &f.Bundle, &f.Version, &f.Name, &f.Size)
-	}, "SELECT p.id,p.bundle,p.version,p.name,p.size FROM ready_packages p JOIN share_packages sp ON sp.package_id=p.id WHERE sp.share_id=? ORDER BY p.id", shareId)
+	query, dispArgs := d.hostedFileQuery("sp.share_id=? ORDER BY display_name COLLATE APP_TEXT, p.id")
+	return collect(ctx, d.conn, scanHostedFile, query, slices.Concat(dispArgs, []any{shareId})...)
+}
+
+func (d *Db) HostedPackage(ctx context.Context, shareId, fileId string) (HostedFile, error) {
+	query, dispArgs := d.hostedFileQuery("sp.share_id=? AND sp.package_id=?")
+	item, err := scanHostedFile(d.conn.QueryRowContext(ctx, query, slices.Concat(dispArgs, []any{shareId, fileId})...))
+	return item, found(err)
 }
 
 // HostedSize returns the size of a package while the share includes it.

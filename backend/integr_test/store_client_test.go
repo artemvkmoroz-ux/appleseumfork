@@ -8,9 +8,14 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +23,7 @@ import (
 	"time"
 
 	"github.com/hyperion-cs/appleseum/applekit/ipa"
+	"howett.net/plist"
 
 	"appleseum/backend/internal/account"
 	server "appleseum/backend/internal/app"
@@ -476,4 +482,299 @@ func TestStoreDownloadPublicIsolatedAccountsAllowSameApp(t *testing.T) {
 			t.Fatalf("expected no duplicate package in shared library mode, got %+v", bobAfter.Items)
 		}
 	})
+}
+
+func makeStoreTestPng(t *testing.T, c color.NRGBA) (string, []byte) {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			img.Set(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	name, normalized, err := storeindex.NormalizeIcon(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name, normalized
+}
+
+func TestManifestMimicTitleAndIcon(t *testing.T) {
+	ipaBytes, ipaSha := buildStoreFixtureIpa(t, "com.example.mimic", "Kafario", "1.0", "10")
+	prodIconName, prodIconBytes := makeStoreTestPng(t, color.NRGBA{R: 10, G: 90, B: 210, A: 255})
+	bundleIconName, bundleIconBytes := makeStoreTestPng(t, color.NRGBA{R: 220, G: 70, B: 40, A: 255})
+	iconsZip, iconsAsset, err := storeindex.BuildIconsZip(
+		map[string][]byte{
+			prodIconName:   prodIconBytes,
+			bundleIconName: bundleIconBytes,
+		},
+		[]string{prodIconName, bundleIconName},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prodId := storeindex.NewProductId()
+
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.v2.zip":
+			idx := storeindex.Index{
+				Version:     storeindex.FormatVersion,
+				ReleaseId:   "2026-12-10-001",
+				IconsSha256: iconsAsset.Sha256,
+				Store: storeindex.StoreMeta{
+					Id:       storeindex.DefStoreId,
+					Name:     storeindex.DefStoreName,
+					FilesUrl: upstream.URL + "/files",
+				},
+				Products: []storeindex.Product{{
+					Id:   prodId,
+					Name: "ВТБ-Инвестиции",
+					Icon: prodIconName,
+				}},
+				Bundles: []storeindex.Bundle{{
+					Id:            "com.example.mimic",
+					ProductId:     prodId,
+					AppStoreId:    888_001,
+					Name:          "Kafario",
+					DeveloperName: "Mimic Dev",
+					Icon:          bundleIconName,
+					Versions: []storeindex.Version{{
+						Version:    "1.0",
+						Build:      "10",
+						MinOs:      "15.0",
+						ReleasedAt: "2026-12-01T10:00:00Z",
+						CdHash:     strings.Repeat("e", 40),
+						File:       storeindex.AssetFile{Path: "2026-12-10-001/mimic.ipa", Size: uint64(len(ipaBytes)), Sha256: ipaSha},
+					}},
+				}},
+			}
+			raw, _, buildErr := storeindex.BuildIndexZip(idx)
+			if buildErr != nil {
+				http.Error(w, buildErr.Error(), http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(raw)
+		case "/files/2026-12-10-001/icons.zip":
+			_, _ = w.Write(iconsZip)
+		case "/files/2026-12-10-001/mimic.ipa":
+			_, _ = w.Write(ipaBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	app, err := newTestServer(server.Config{
+		DataDir: dir,
+		StoreSources: []storeclient.StoreConfig{{
+			Id:       storeindex.DefStoreId,
+			Name:     storeindex.DefStoreName,
+			IndexUrl: upstream.URL + "/index.v2.zip",
+		}},
+		StoreHttpClient: upstream.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	httpSrv := httptest.NewServer(app.Handler())
+	defer httpSrv.Close()
+	distSrv := httptest.NewTLSServer(app.Distribution())
+	defer distSrv.Close()
+
+	client := httpSrv.Client()
+	distClient := distSrv.Client()
+
+	var state wire.State
+	apiJson(t, client, httpSrv.URL, "", http.MethodGet, "/api/state", nil, http.StatusOK, &state)
+
+	apiJson(t, client, httpSrv.URL, state.Csrf, http.MethodPost, "/api/store/downloads", wire.StoreDownloadRequest{
+		Selection: wire.Selection{Ids: []string{"product:" + prodId}},
+	}, http.StatusAccepted, nil)
+
+	var mimicPkgId string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var libPage wire.LibraryPage
+		apiJson(t, client, httpSrv.URL, state.Csrf, http.MethodGet, "/api/library", nil, http.StatusOK, &libPage)
+		if len(libPage.Items) == 1 && libPage.Items[0].Status == wire.Done {
+			mimicPkgId = libPage.Items[0].Id
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if mimicPkgId == "" {
+		t.Fatal("mimic store download did not finish")
+	}
+
+	var mimicShare wire.Share
+	apiJson(t, client, httpSrv.URL, state.Csrf, http.MethodPost, "/api/shares", wire.Selection{Ids: []string{mimicPkgId}}, http.StatusCreated, &mimicShare)
+
+	type parsedManifest struct {
+		Items []struct {
+			Metadata struct {
+				Title string `plist:"title"`
+			} `plist:"metadata"`
+			Assets []struct {
+				Kind       string `plist:"kind"`
+				NeedsShine *bool  `plist:"needs-shine"`
+				Url        string `plist:"url"`
+			} `plist:"assets"`
+		} `plist:"items"`
+	}
+
+	fetchManifest := func(query, acceptLang string) parsedManifest {
+		t.Helper()
+		req, reqErr := http.NewRequest(http.MethodGet, distSrv.URL+"/manifests/"+mimicShare.Id+".plist"+query, nil)
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		if acceptLang != "" {
+			req.Header.Set("Accept-Language", acceptLang)
+		}
+		resp, respErr := distClient.Do(req)
+		if respErr != nil {
+			t.Fatal(respErr)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("manifest %s status=%d", query, resp.StatusCode)
+		}
+		raw, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		var doc parsedManifest
+		if _, parseErr := plist.Unmarshal(raw, &doc); parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		if len(doc.Items) != 1 {
+			t.Fatalf("expected 1 item, got %+v", doc.Items)
+		}
+		return doc
+	}
+
+	ruDoc := fetchManifest("?trace_id=abc1234&lang=ru", "")
+	if got, want := ruDoc.Items[0].Metadata.Title, "ВТБ-Инвестиции (отображается как: Kafario)"; got != want {
+		t.Fatalf("ru title=%q want=%q", got, want)
+	}
+	if len(ruDoc.Items[0].Assets) != 3 {
+		t.Fatalf("expected 3 assets in mimic manifest, got %+v", ruDoc.Items[0].Assets)
+	}
+	if ruDoc.Items[0].Assets[1].Kind != "display-image" || ruDoc.Items[0].Assets[1].NeedsShine == nil || *ruDoc.Items[0].Assets[1].NeedsShine ||
+		ruDoc.Items[0].Assets[2].Kind != "full-size-image" || ruDoc.Items[0].Assets[2].NeedsShine == nil || *ruDoc.Items[0].Assets[2].NeedsShine {
+		t.Fatalf("unexpected icon assets: %+v", ruDoc.Items[0].Assets)
+	}
+	iconParsed, err := url.Parse(ruDoc.Items[0].Assets[1].Url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIconPath := "/packages/" + mimicShare.Id + "/" + mimicPkgId + ".png"
+	if iconParsed.Path != wantIconPath || iconParsed.RawQuery != "" {
+		t.Fatalf("unexpected icon URL %q (want path %q without query)", ruDoc.Items[0].Assets[1].Url, wantIconPath)
+	}
+
+	enDoc := fetchManifest("?lang=en", "ru-RU,ru;q=0.9")
+	if got, want := enDoc.Items[0].Metadata.Title, "ВТБ-Инвестиции (displayed as: Kafario)"; got != want {
+		t.Fatalf("en title=%q want=%q", got, want)
+	}
+	acceptRuDoc := fetchManifest("", "ru-RU,ru;q=0.9")
+	if got, want := acceptRuDoc.Items[0].Metadata.Title, "ВТБ-Инвестиции (отображается как: Kafario)"; got != want {
+		t.Fatalf("accept-lang ru title=%q want=%q", got, want)
+	}
+	defDoc := fetchManifest("", "")
+	if got, want := defDoc.Items[0].Metadata.Title, "ВТБ-Инвестиции (displayed as: Kafario)"; got != want {
+		t.Fatalf("default title=%q want=%q", got, want)
+	}
+
+	// Delivery serves the manifest icon without auth via the distribution path.
+	plainClient := &http.Client{Timeout: 5 * time.Second}
+	iconResp, err := plainClient.Get(httpSrv.URL + wantIconPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iconBody, err := io.ReadAll(iconResp.Body)
+	iconResp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iconResp.StatusCode != http.StatusOK || iconResp.Header.Get("Content-Type") != "image/png" || !bytes.Equal(iconBody, prodIconBytes) {
+		t.Fatalf("icon response status=%d ct=%q len=%d want len=%d", iconResp.StatusCode, iconResp.Header.Get("Content-Type"), len(iconBody), len(prodIconBytes))
+	}
+
+	// Stopping the share invalidates the shared icon URL.
+	apiJson(t, client, httpSrv.URL, state.Csrf, http.MethodPost, "/api/shares/stop", wire.Selection{Ids: []string{mimicShare.Id}}, http.StatusNoContent, nil)
+	stoppedResp, err := plainClient.Get(httpSrv.URL + wantIconPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stoppedResp.Body.Close()
+	if stoppedResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("stopped icon status=%d want=404", stoppedResp.StatusCode)
+	}
+
+	// Imported app without an icon keeps plain title and omits image assets.
+	plainIpa, _ := buildStoreFixtureIpa(t, "test.plain.noicon", "No Icon App", "1.0", "10")
+	noIconPkgId := doImport(t, client, importRequest(t, httpSrv.URL, state.Csrf, "plain.ipa", plainIpa), http.StatusCreated)
+	var plainShare wire.Share
+	apiJson(t, client, httpSrv.URL, state.Csrf, http.MethodPost, "/api/shares", wire.Selection{Ids: []string{noIconPkgId}}, http.StatusCreated, &plainShare)
+
+	plainResp, err := distClient.Get(distSrv.URL + "/manifests/" + plainShare.Id + ".plist?lang=ru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainRaw, err := io.ReadAll(plainResp.Body)
+	plainResp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plainResp.StatusCode != http.StatusOK {
+		t.Fatalf("plain manifest status=%d", plainResp.StatusCode)
+	}
+	var plainDoc parsedManifest
+	if _, err := plist.Unmarshal(plainRaw, &plainDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(plainDoc.Items) != 1 || plainDoc.Items[0].Metadata.Title != "No Icon App" || len(plainDoc.Items[0].Assets) != 1 || plainDoc.Items[0].Assets[0].Kind != "software-package" {
+		t.Fatalf("unexpected plain manifest: %+v", plainDoc)
+	}
+
+	// Multi-app manifest keeps the same display-name order as Share.Items even when newer IDs sort later.
+	var multiShare wire.Share
+	apiJson(t, client, httpSrv.URL, state.Csrf, http.MethodPost, "/api/shares", wire.Selection{Ids: []string{mimicPkgId, noIconPkgId}}, http.StatusCreated, &multiShare)
+	if len(multiShare.Items) != 2 || multiShare.Items[0].Name != "No Icon App" || multiShare.Items[1].Name != "ВТБ-Инвестиции" {
+		t.Fatalf("unexpected share item order: %+v", multiShare.Items)
+	}
+	multiResp, err := distClient.Get(distSrv.URL + "/manifests/" + multiShare.Id + ".plist?lang=ru")
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiRaw, err := io.ReadAll(multiResp.Body)
+	multiResp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if multiResp.StatusCode != http.StatusOK {
+		t.Fatalf("multi manifest status=%d", multiResp.StatusCode)
+	}
+	var multiDoc parsedManifest
+	if _, err := plist.Unmarshal(multiRaw, &multiDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(multiDoc.Items) != 2 ||
+		multiDoc.Items[0].Metadata.Title != "No Icon App" ||
+		multiDoc.Items[1].Metadata.Title != "ВТБ-Инвестиции (отображается как: Kafario)" {
+		t.Fatalf("unexpected multi manifest order/titles: %+v", multiDoc.Items)
+	}
 }

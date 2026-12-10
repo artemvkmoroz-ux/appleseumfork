@@ -57,6 +57,7 @@ type Request struct {
 type App struct {
 	Metadata ipa.Metadata
 	Path     string
+	IconPath string
 }
 
 // Hosts returns the exact names required by the HTTP allowlist and TLS certificate.
@@ -110,7 +111,11 @@ func (h Config) RemoteInstallUrl(r Request, manifestPath string) (string, bool) 
 func (h Config) Manifest(r Request, apps []App) ([]byte, error) {
 	items := make([]ManifestItem, len(apps))
 	for i, app := range apps {
-		items[i] = ManifestItem{Metadata: app.Metadata, Url: h.url(r, false, app.Path)}
+		var iconUrl string
+		if app.IconPath != "" {
+			iconUrl = h.url(r, false, app.IconPath)
+		}
+		items[i] = ManifestItem{Metadata: app.Metadata, Url: h.url(r, false, app.Path), IconUrl: iconUrl}
 	}
 	return Manifest(items)
 }

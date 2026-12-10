@@ -233,10 +233,14 @@ func (a *Server) shareQr(w http.ResponseWriter, r *http.Request, v visit) error 
 	if trace != "" && !sharing.ValidTrace(trace) {
 		return fault.InvalidRequest
 	}
+	lang, validLang := parseManifestLangParam(r.URL.Query().Get("lang"))
+	if !validLang {
+		return fault.InvalidRequest
+	}
 	if _, err := a.db.Share(r.Context(), v.actor.ShareScope(), id); err != nil {
 		return err
 	}
-	installUrl, ok := a.cfg.Install.RemoteInstallUrl(hostingRequest(r), tracedPath(sharing.ManifestPath(id), trace))
+	installUrl, ok := a.cfg.Install.RemoteInstallUrl(hostingRequest(r), manifestQueryPath(sharing.ManifestPath(id), trace, lang))
 	if !ok {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNoContent)

@@ -8,7 +8,7 @@ import { useClientPagination } from '../composables/useClientPagination.ts'
 import { useInstallation } from '../composables/useInstallation.ts'
 import { usePageSizing } from '../composables/usePageSizing.ts'
 import { formatVersion, purchaseDate } from '../i18n/format.ts'
-import { errorText, t } from '../i18n/index.ts'
+import { errorText, language, t } from '../i18n/index.ts'
 import { copyText } from '../platform/browser.ts'
 import { ios, iosSafari } from '../platform/device.ts'
 import { installationLink, installationTrace } from '../platform/installation.ts'
@@ -109,21 +109,30 @@ function shareRowMeta(item: ShareItem): string {
 const linkTrace = installationTrace()
 const qrState = ref<'loading' | 'ready' | 'unavailable'>(canShowQr ? 'loading' : 'unavailable')
 const qrSrc = ref('')
-const qrController = new AbortController()
-onScopeDispose(() => qrController.abort())
+let qrController: AbortController | undefined
+onScopeDispose(() => qrController?.abort())
 
 if (canShowQr && !failure.value) {
   void loadQr()
 }
 
+watch(language, () => {
+  if (canShowQr && !failure.value) {
+    void loadQr()
+  }
+})
+
 async function loadQr() {
+  qrController?.abort()
+  const controller = new AbortController()
+  qrController = controller
   try {
     const response = await request<string>(
       'GET',
-      `/shares/${encodeURIComponent(props.share.id)}/qr?trace_id=${linkTrace}`,
-      { responseType: 'text', signal: qrController.signal },
+      `/shares/${encodeURIComponent(props.share.id)}/qr?trace_id=${linkTrace}&lang=${encodeURIComponent(language.value)}`,
+      { responseType: 'text', signal: controller.signal },
     )
-    if (!alive()) return
+    if (!alive() || controller.signal.aborted) return
     if (
       response.status === 200 &&
       typeof response.data === 'string' &&
@@ -135,7 +144,7 @@ async function loadQr() {
       return
     }
   } catch {
-    if (!alive()) return
+    if (!alive() || controller.signal.aborted) return
   }
   qrState.value = 'unavailable'
 }
@@ -148,14 +157,14 @@ function install(event: MouseEvent) {
   // Set the native link synchronously: iOS must receive the handoff during
   // the user's activation, without waiting for Vue's DOM update or the API.
   const link = event.currentTarget as HTMLAnchorElement
-  link.href = installation.start(props.share.url)
+  link.href = installation.start(props.share.url, language.value)
 }
 
 async function copy() {
   if (copying.value) return
   copying.value = true
   try {
-    await copyText(installationLink(props.share.url, linkTrace))
+    await copyText(installationLink(props.share.url, linkTrace, language.value))
     if (alive()) {
       showCopied()
       installation.observe(props.share.url, linkTrace)

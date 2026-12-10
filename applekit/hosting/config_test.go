@@ -63,7 +63,7 @@ func TestHostingManifestKeepsNumericHttpPackage(t *testing.T) {
 	} {
 		t.Run(test.host, func(t *testing.T) {
 			h := hosting.Config{Resolver: hosting.Nip, Ish: true, LocalHosts: []string{"127.0.0.1", "192.168.50.10", "::1"}, HttpPort: "8081", ManifestPort: "8444"}
-			apps := []hosting.App{{Metadata: ipa.Metadata{Bundle: "test.example.app", Version: "1"}, Path: "/files/app.ipa"}}
+			apps := []hosting.App{{Metadata: ipa.Metadata{Bundle: "test.example.app", Version: "1"}, Path: "/files/app.ipa", IconPath: "/files/app.png"}}
 			body, err := h.Manifest(hosting.Request{Host: net.JoinHostPort(test.host, "8444")}, apps)
 			if err != nil {
 				t.Fatal(err)
@@ -71,16 +71,22 @@ func TestHostingManifestKeepsNumericHttpPackage(t *testing.T) {
 			var doc struct {
 				Items []struct {
 					Assets []struct {
-						Url string `plist:"url"`
+						Kind string `plist:"kind"`
+						Url  string `plist:"url"`
 					} `plist:"assets"`
 				} `plist:"items"`
 			}
-			if _, err := plist.Unmarshal(body, &doc); err != nil || len(doc.Items) != 1 || len(doc.Items[0].Assets) != 1 {
+			if _, err := plist.Unmarshal(body, &doc); err != nil || len(doc.Items) != 1 || len(doc.Items[0].Assets) != 3 {
 				t.Fatalf("manifest parse: %v", err)
 			}
-			want := "http://" + net.JoinHostPort(test.want, "8081") + "/files/app.ipa"
-			if got := doc.Items[0].Assets[0].Url; got != want {
-				t.Fatalf("got %s; want %s", got, want)
+			wantPkg := "http://" + net.JoinHostPort(test.want, "8081") + "/files/app.ipa"
+			wantIcon := "http://" + net.JoinHostPort(test.want, "8081") + "/files/app.png"
+			if got := doc.Items[0].Assets[0].Url; got != wantPkg {
+				t.Fatalf("got %s; want %s", got, wantPkg)
+			}
+			if doc.Items[0].Assets[1].Kind != "display-image" || doc.Items[0].Assets[1].Url != wantIcon ||
+				doc.Items[0].Assets[2].Kind != "full-size-image" || doc.Items[0].Assets[2].Url != wantIcon {
+				t.Fatalf("unexpected icon assets: %+v", doc.Items[0].Assets)
 			}
 		})
 	}
@@ -136,7 +142,7 @@ func TestHostingManifestOnlyHosts(t *testing.T) {
 
 func TestHostingPublicManifest(t *testing.T) {
 	h := hosting.Config{Public: true, HttpPort: "8080", ManifestPort: "8443"}
-	body, err := h.Manifest(hosting.Request{Host: "apps.example.test:9443"}, []hosting.App{{Metadata: ipa.Metadata{Bundle: "test.example.app", Version: "1"}, Path: "/files/a b.ipa"}})
+	body, err := h.Manifest(hosting.Request{Host: "apps.example.test:9443"}, []hosting.App{{Metadata: ipa.Metadata{Bundle: "test.example.app", Version: "1"}, Path: "/files/a b.ipa", IconPath: "/files/a b.png"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +156,16 @@ func TestHostingPublicManifest(t *testing.T) {
 	if _, err := plist.Unmarshal(body, &doc); err != nil {
 		t.Fatal(err)
 	}
+	if len(doc.Items[0].Assets) != 3 {
+		t.Fatalf("assets = %+v, want 3 entries", doc.Items[0].Assets)
+	}
 	if got := doc.Items[0].Assets[0].Url; got != "https://apps.example.test:9443/files/a%20b.ipa" {
+		t.Fatal(got)
+	}
+	if got := doc.Items[0].Assets[1].Url; got != "https://apps.example.test:9443/files/a%20b.png" {
+		t.Fatal(got)
+	}
+	if got := doc.Items[0].Assets[2].Url; got != "https://apps.example.test:9443/files/a%20b.png" {
 		t.Fatal(got)
 	}
 }
