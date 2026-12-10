@@ -649,7 +649,7 @@ func TestBackgroundSyncUpdatesProjectionAndResolveFallback(t *testing.T) {
 	if err := os.WriteFile(partial, []byte("ipa"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PublishStoreDownload(ctx, partial, ipa.Metadata{
+	if err := s.PublishStoreDownload(ctx, db.Scope{}, partial, ipa.Metadata{
 		Bundle:         "com.example.mimic",
 		Name:           "Mimic Name",
 		DisplayVersion: "1.0",

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,7 +76,7 @@ func TestStoreDownloadLifecycleAndSourceDetails(t *testing.T) {
 	if err := os.WriteFile(partial, []byte("ipa-bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.PublishStoreDownload(ctx, partial, ipa.Metadata{
+	if err := s.PublishStoreDownload(ctx, scope, partial, ipa.Metadata{
 		Bundle:         "ru.rshb.dbo",
 		Name:           "РСХБ",
 		DisplayVersion: "22.10.2",
@@ -137,7 +138,7 @@ func TestStoreProjectionGroupingSearchFallbackAndIsolation(t *testing.T) {
 		if err := os.WriteFile(partial, []byte("ipa-data"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.PublishStoreDownload(ctx, partial, ipa.Metadata{
+		if err := s.PublishStoreDownload(ctx, scope, partial, ipa.Metadata{
 			Bundle:         bundle,
 			Name:           name,
 			DisplayVersion: version,
@@ -309,5 +310,128 @@ func TestLegacyStoreSortPreferencesNormalized(t *testing.T) {
 	}
 	if tables.Store.Value.Sort != "name" || tables.Store.Value.Direction != wire.Ascending {
 		t.Fatalf("expected invalid store sort preference normalized to name/asc, got %+v", tables.Store.Value)
+	}
+}
+
+func TestPublishStoreDownloadRespectsPublicIsolation(t *testing.T) {
+	const (
+		bundle  = "com.example.yaqin"
+		cdHash  = "1111111111111111111111111111111111111111"
+		version = "1.0.0"
+		build   = "10"
+	)
+	s := testStore(t)
+	ctx := context.Background()
+	for _, sid := range []string{"sess-a", "sess-b"} {
+		if _, err := s.conn.ExecContext(ctx, `INSERT INTO sessions(id,scope,csrf) VALUES(?,'public','fixture')`, sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := ipa.Metadata{
+		Bundle:         bundle,
+		Name:           "Yaqin Messenger",
+		DisplayVersion: version,
+		Version:        build,
+		MinimumOs:      "15.0",
+	}
+	queueAndClaim := func(owner, sessionId string) (string, StoreJob, string) {
+		t.Helper()
+		id := NewId()
+		in := StoreDownloadInput{
+			Id:      id,
+			StoreId: "hyperion-cs/appleseum-store",
+			Name:    "Yaqin Messenger",
+			Bundle:  bundle,
+			Version: version,
+			Build:   build,
+			MinOs:   "15.0",
+			CdHash:  cdHash,
+			Url:     "https://example.com/" + id + ".ipa",
+			Sha256:  strings.Repeat("a", 64),
+			AppId:   777_001,
+			Size:    9,
+		}
+		if enq, err := s.EnqueueStoreDownloads(ctx, Scope{Owner: owner, Public: true}, sessionId, []StoreDownloadInput{in}); err != nil || enq != 1 {
+			t.Fatalf("EnqueueStoreDownloads(%s): enq=%d err=%v", owner, enq, err)
+		}
+		job, ok, err := s.ClaimStoreDownload(ctx)
+		if err != nil || !ok || job.Id != id {
+			t.Fatalf("ClaimStoreDownload(%s): ok=%v job=%+v err=%v", owner, ok, job, err)
+		}
+		partial := filepath.Join(s.Directory(), "packages", id+".partial")
+		if err := os.WriteFile(partial, []byte("ipa-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return id, job, partial
+	}
+
+	// Queue for both isolated accounts before publishing either, then publish both.
+	idA, jobA, partialA := queueAndClaim("acc-a", "sess-a")
+	idB, jobB, partialB := queueAndClaim("acc-b", "sess-b")
+
+	scopeA := Scope{Owner: "acc-a", Public: true}
+	scopeB := Scope{Owner: "acc-b", Public: true}
+	if err := s.PublishStoreDownload(ctx, scopeA, partialA, meta, jobA, 9); err != nil {
+		t.Fatalf("PublishStoreDownload(acc-a): %v", err)
+	}
+	if err := s.PublishStoreDownload(ctx, scopeB, partialB, meta, jobB, 9); err != nil {
+		t.Fatalf("PublishStoreDownload(acc-b) in isolated public mode failed: %v", err)
+	}
+	for _, pair := range []struct {
+		id    string
+		scope Scope
+	}{{idA, scopeA}, {idB, scopeB}} {
+		detail, err := s.PackageDetailRecord(ctx, pair.scope, pair.id)
+		if err != nil || detail.Owner != pair.scope.Owner {
+			t.Fatalf("PackageDetailRecord(%s): %+v err=%v", pair.scope.Owner, detail, err)
+		}
+		snap, err := s.StoreLibrarySnapshot(ctx, pair.scope)
+		if err != nil || len(snap) != 1 || snap[0].Bundle != bundle || snap[0].CdHash != cdHash {
+			t.Fatalf("StoreLibrarySnapshot(%s): %+v err=%v", pair.scope.Owner, snap, err)
+		}
+	}
+
+	// Same-account duplicate publish must still cancel.
+	dupId := NewId()
+	if _, err := s.conn.ExecContext(ctx, "INSERT INTO packages(id,account_id,app_id,name,created_at,source,source_store) VALUES(?,?,?,?,?,'store','hyperion-cs/appleseum-store')", dupId, "acc-b", 777_001, "Yaqin Messenger", now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.conn.ExecContext(ctx, "INSERT INTO downloads(package_id,session_id,status,total,store_id,store_bundle,store_version,store_build,store_cd_hash) VALUES(?,?,?,?,?,?,?,?,?)", dupId, "sess-b", wire.Queued, 9, "hyperion-cs/appleseum-store", bundle, version, build, cdHash); err != nil {
+		t.Fatal(err)
+	}
+	dupJob, ok, err := s.ClaimStoreDownload(ctx)
+	if err != nil || !ok || dupJob.Id != dupId {
+		t.Fatalf("ClaimStoreDownload(dup): ok=%v job=%+v err=%v", ok, dupJob, err)
+	}
+	dupPartial := filepath.Join(s.Directory(), "packages", dupId+".partial")
+	if err := os.WriteFile(dupPartial, []byte("ipa-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PublishStoreDownload(ctx, scopeB, dupPartial, meta, dupJob, 9); !errors.Is(err, fault.Canceled) {
+		t.Fatalf("same-account duplicate PublishStoreDownload = %v, want fault.Canceled", err)
+	}
+
+	// Shared-library public mode must still deduplicate across accounts.
+	sharedId := NewId()
+	if _, err := s.conn.ExecContext(ctx, "INSERT INTO accounts(id) VALUES('acc-c')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.conn.ExecContext(ctx, "INSERT INTO packages(id,account_id,app_id,name,created_at,source,source_store) VALUES(?,?,?,?,?,'store','hyperion-cs/appleseum-store')", sharedId, "acc-c", 777_001, "Yaqin Messenger", now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.conn.ExecContext(ctx, "INSERT INTO downloads(package_id,session_id,status,total,store_id,store_bundle,store_version,store_build,store_cd_hash) VALUES(?,?,?,?,?,?,?,?,?)", sharedId, "sess-b", wire.Queued, 9, "hyperion-cs/appleseum-store", bundle, version, build, cdHash); err != nil {
+		t.Fatal(err)
+	}
+	sharedJob, ok, err := s.ClaimStoreDownload(ctx)
+	if err != nil || !ok || sharedJob.Id != sharedId {
+		t.Fatalf("ClaimStoreDownload(shared): ok=%v job=%+v err=%v", ok, sharedJob, err)
+	}
+	sharedPartial := filepath.Join(s.Directory(), "packages", sharedId+".partial")
+	if err := os.WriteFile(sharedPartial, []byte("ipa-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sharedScope := Scope{Owner: "acc-c", Public: true, SharedLibrary: true}
+	if err := s.PublishStoreDownload(ctx, sharedScope, sharedPartial, meta, sharedJob, 9); !errors.Is(err, fault.Canceled) {
+		t.Fatalf("shared-library cross-account PublishStoreDownload = %v, want fault.Canceled", err)
 	}
 }

@@ -63,12 +63,14 @@ type StoreConfig struct {
 
 // Config configures the store client and background downloader.
 type Config struct {
-	DataDir      string
-	Stores       []StoreConfig
-	HttpClient   *http.Client
-	Now          func() time.Time
-	Report       func(string, error)
-	SyncInterval time.Duration
+	DataDir       string
+	Public        bool
+	SharedLibrary bool
+	Stores        []StoreConfig
+	HttpClient    *http.Client
+	Now           func() time.Time
+	Report        func(string, error)
+	SyncInterval  time.Duration
 }
 
 type storeMetaCache struct {
@@ -99,12 +101,14 @@ type storeEntry struct {
 
 // Service manages cached store indexes, icons, and the store download worker pool.
 type Service struct {
-	db           *db.Db
-	lib          *library.Service
-	http         *http.Client
-	now          func() time.Time
-	report       func(string, error)
-	syncInterval time.Duration
+	db            *db.Db
+	lib           *library.Service
+	http          *http.Client
+	now           func() time.Time
+	report        func(string, error)
+	syncInterval  time.Duration
+	public        bool
+	sharedLibrary bool
 
 	defStoreId string
 	order      []string
@@ -147,16 +151,18 @@ func New(ctx context.Context, cfg Config, s *db.Db, lib *library.Service) (*Serv
 	}
 	svcCtx, cancel := context.WithCancel(ctx)
 	svc := &Service{
-		db:           s,
-		lib:          lib,
-		http:         buildHttpClient(cfg.HttpClient),
-		now:          now,
-		report:       report,
-		syncInterval: syncInterval,
-		stores:       make(map[string]*storeEntry, len(sources)),
-		ctx:          svcCtx,
-		cancel:       cancel,
-		wake:         make(chan struct{}, library.AccountTransfers),
+		db:            s,
+		lib:           lib,
+		http:          buildHttpClient(cfg.HttpClient),
+		now:           now,
+		report:        report,
+		syncInterval:  syncInterval,
+		public:        cfg.Public,
+		sharedLibrary: cfg.SharedLibrary,
+		stores:        make(map[string]*storeEntry, len(sources)),
+		ctx:           svcCtx,
+		cancel:        cancel,
+		wake:          make(chan struct{}, library.AccountTransfers),
 	}
 	for i, src := range sources {
 		if !wire.ValidStoreId(src.Id) || (src.IndexUrl == "" && src.LocalSnapshot == nil) {

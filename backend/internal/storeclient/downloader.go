@@ -17,6 +17,7 @@ import (
 	"github.com/hyperion-cs/appleseum/applekit"
 	"github.com/hyperion-cs/appleseum/applekit/ipa"
 
+	"appleseum/backend/internal/db"
 	"appleseum/backend/internal/fault"
 	"appleseum/backend/internal/library"
 	"appleseum/backend/internal/wire"
@@ -189,7 +190,8 @@ func (s *Service) downloadNext() bool {
 		return finish(wire.Canceled, "")
 	}
 
-	switch err = s.db.PublishStoreDownload(context.WithoutCancel(ctx), partial, meta, job, size); {
+	publishScope := db.Scope{Owner: job.Owner, Public: s.public, SharedLibrary: s.sharedLibrary}
+	switch err = s.db.PublishStoreDownload(context.WithoutCancel(ctx), publishScope, partial, meta, job, size); {
 	case err == nil:
 		return true
 	case fault.Is(err, fault.Canceled):

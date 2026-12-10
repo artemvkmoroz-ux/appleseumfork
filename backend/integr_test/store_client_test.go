@@ -3,6 +3,7 @@ package integration_test
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -18,7 +19,9 @@ import (
 
 	"github.com/hyperion-cs/appleseum/applekit/ipa"
 
+	"appleseum/backend/internal/account"
 	server "appleseum/backend/internal/app"
+	"appleseum/backend/internal/db"
 	"appleseum/backend/internal/session"
 	"appleseum/backend/internal/storeclient"
 	"appleseum/backend/internal/storeindex"
@@ -344,4 +347,133 @@ func TestStoreDownloadNormalizesLegacyZip(t *testing.T) {
 	if doneItem.Size != stat.Size() {
 		t.Fatalf("library entry Size = %d, want normalized file size %d", doneItem.Size, stat.Size())
 	}
+}
+
+func TestStoreDownloadPublicIsolatedAccountsAllowSameApp(t *testing.T) {
+	ipaBytes, ipaSha := buildStoreFixtureIpa(t, "com.example.storeapp", "Store App", "1.5", "15")
+	upstream := startStoreUpstream(t, ipaBytes, ipaSha)
+
+	launchPublicStoreServer := func(t *testing.T, shared bool) (*httptest.Server, string) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		app, err := newTestServer(server.Config{
+			DataDir:       dir,
+			Public:        true,
+			SharedLibrary: shared,
+			Apple: &testApple{
+				signIn: func(_ context.Context, login, password, code string) (account.Session, error) {
+					return &fakeApple{owner: strings.Split(login, "@")[0]}, nil
+				},
+				open: func(record db.Identity) (account.Session, error) {
+					return &fakeApple{owner: record.Owner}, nil
+				},
+			},
+			StoreSources: []storeclient.StoreConfig{{
+				Id:       storeindex.DefStoreId,
+				Name:     storeindex.DefStoreName,
+				IndexUrl: upstream.URL + "/index.v2.zip",
+			}},
+			StoreHttpClient: upstream.Client(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := httptest.NewTLSServer(app.Handler())
+		t.Cleanup(func() { ts.Close(); app.Close() })
+		return ts, dir
+	}
+
+	waitDone := func(t *testing.T, b *browser) wire.LibraryItem {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var libPage wire.LibraryPage
+			b.request(http.MethodGet, "/api/library", nil, http.StatusOK, &libPage)
+			if len(libPage.Items) == 1 {
+				switch libPage.Items[0].Status {
+				case wire.Done:
+					return libPage.Items[0]
+				case wire.Failed, wire.Canceled:
+					t.Fatalf("store download ended with status %s (error=%q)", libPage.Items[0].Status, libPage.Items[0].Error)
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("store download did not complete")
+		return wire.LibraryItem{}
+	}
+
+	t.Run("isolated accounts", func(t *testing.T) {
+		ts, dir := launchPublicStoreServer(t, false)
+		alice := newBrowser(t, ts)
+		alice.login("alice@example.test", "pw")
+		bob := newBrowser(t, ts)
+		bob.login("bob@example.test", "pw")
+
+		alice.request(http.MethodPost, "/api/store/downloads", wire.StoreDownloadRequest{
+			Selection: wire.Selection{Ids: []string{"com.example.storeapp"}},
+		}, http.StatusAccepted, nil)
+		aliceItem := waitDone(t, alice)
+
+		var bobBefore wire.LibraryPage
+		bob.request(http.MethodGet, "/api/library", nil, http.StatusOK, &bobBefore)
+		if len(bobBefore.Items) != 0 {
+			t.Fatalf("expected isolated library for bob before download, got %+v", bobBefore.Items)
+		}
+
+		bob.request(http.MethodPost, "/api/store/downloads", wire.StoreDownloadRequest{
+			Selection: wire.Selection{Ids: []string{"com.example.storeapp"}},
+		}, http.StatusAccepted, nil)
+		bobItem := waitDone(t, bob)
+
+		if aliceItem.Id == bobItem.Id {
+			t.Fatalf("expected distinct package IDs for isolated accounts, both %q", aliceItem.Id)
+		}
+		for _, id := range []string{aliceItem.Id, bobItem.Id} {
+			if _, err := os.Stat(filepath.Join(dir, "packages", id+".ipa")); err != nil {
+				t.Fatalf("missing published package %s: %v", id, err)
+			}
+		}
+	})
+
+	t.Run("shared library", func(t *testing.T) {
+		ts, _ := launchPublicStoreServer(t, true)
+		alice := newBrowser(t, ts)
+		alice.login("alice@example.test", "pw")
+		bob := newBrowser(t, ts)
+		bob.login("bob@example.test", "pw")
+
+		alice.request(http.MethodPost, "/api/store/downloads", wire.StoreDownloadRequest{
+			Selection: wire.Selection{Ids: []string{"com.example.storeapp"}},
+		}, http.StatusAccepted, nil)
+		aliceItem := waitDone(t, alice)
+
+		var bobLib wire.LibraryPage
+		bob.request(http.MethodGet, "/api/library?mine=false", nil, http.StatusOK, &bobLib)
+		if len(bobLib.Items) != 1 || bobLib.Items[0].Id != aliceItem.Id {
+			t.Fatalf("expected shared library to expose alice's package %q to bob, got %+v", aliceItem.Id, bobLib.Items)
+		}
+
+		var versions wire.StoreVersionsResult
+		bob.request(http.MethodPost, "/api/store/versions", wire.StoreVersionsRequest{
+			Ids: []string{"com.example.storeapp"},
+		}, http.StatusOK, &versions)
+		if len(versions.Apps) != 1 || len(versions.Apps[0].Versions) != 1 || !versions.Apps[0].Versions[0].InLibrary {
+			t.Fatalf("expected InLibrary=true in shared library mode, got %+v", versions)
+		}
+
+		bob.request(http.MethodPost, "/api/store/downloads", wire.StoreDownloadRequest{
+			Selection: wire.Selection{Ids: []string{"com.example.storeapp"}},
+		}, http.StatusAccepted, nil)
+		time.Sleep(100 * time.Millisecond)
+
+		var bobAfter wire.LibraryPage
+		bob.request(http.MethodGet, "/api/library?mine=false", nil, http.StatusOK, &bobAfter)
+		if len(bobAfter.Items) != 1 || bobAfter.Items[0].Id != aliceItem.Id {
+			t.Fatalf("expected no duplicate package in shared library mode, got %+v", bobAfter.Items)
+		}
+	})
 }

@@ -178,11 +178,13 @@ func New(cfg Config) (app *App, err error) {
 		})
 	}
 	a.store, err = storeclient.New(ctx, storeclient.Config{
-		DataDir:      cfg.DataDir,
-		Stores:       storeSources,
-		HttpClient:   cfg.StoreHttpClient,
-		SyncInterval: cfg.StoreSyncInterval,
-		Report:       a.debug.SystemError,
+		DataDir:       cfg.DataDir,
+		Public:        cfg.Public,
+		SharedLibrary: cfg.SharedLibrary,
+		Stores:        storeSources,
+		HttpClient:    cfg.StoreHttpClient,
+		SyncInterval:  cfg.StoreSyncInterval,
+		Report:        a.debug.SystemError,
 	}, a.db, lib)
 	if err != nil {
 		return nil, err
