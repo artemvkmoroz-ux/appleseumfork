@@ -146,6 +146,31 @@ func (s *Service) downloadNext() bool {
 		}
 		return finish(wire.Failed, code)
 	}
+	changed, repackErr := ipa.RepackIpa(ctx, partial, partial, ipa.RepackOptions{NormalizeZip: true})
+	if repackErr != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return finish(wire.Failed, fault.DownloadTimeout)
+		}
+		if ctx.Err() != nil {
+			return finish(wire.Canceled, "")
+		}
+		s.lib.StorageFailure(repackErr)
+		s.report("store_ipa_normalize", repackErr)
+		code := fault.InvalidPackage
+		if fault.Of(repackErr) == fault.StorageFull {
+			code = fault.StorageFull
+		}
+		return finish(wire.Failed, code)
+	}
+	if changed {
+		stat, statErr := os.Stat(partial)
+		if statErr != nil {
+			s.lib.StorageFailure(statErr)
+			s.report("store_ipa_stat", statErr)
+			return finish(wire.Failed, fault.Of(statErr))
+		}
+		size = stat.Size()
+	}
 
 	if job.IconPath != "" {
 		if iconRaw, readErr := os.ReadFile(job.IconPath); readErr == nil {

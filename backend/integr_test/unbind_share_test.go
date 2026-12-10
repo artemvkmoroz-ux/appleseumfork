@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -528,4 +530,126 @@ func TestShareReportsTargetAccountAndAllowsDifferentTargets(t *testing.T) {
 	h.request(t, "POST", "/api/shares", wire.ShareRequest{
 		Ids: []string{pkgId}, TargetDsid: "800001",
 	}, 409, nil)
+}
+
+func rewriteAsLegacyUnnormalizedZip(t *testing.T, path string) {
+	t.Helper()
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			zr.Close()
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			zr.Close()
+			t.Fatal(err)
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: f.Name, Method: zip.Store})
+		if err != nil {
+			zr.Close()
+			t.Fatal(err)
+		}
+		if _, err := w.Write(body); err != nil {
+			zr.Close()
+			t.Fatal(err)
+		}
+	}
+	zr.Close()
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	needsNorm, err := ipa.NeedsZipNormalization(path)
+	if err != nil || !needsNorm {
+		t.Fatalf("expected legacy archive %s to require normalization, got (%v, %v)", path, needsNorm, err)
+	}
+}
+
+func assertArchiveBytesNormalized(t *testing.T, name string, raw []byte) {
+	t.Helper()
+	tmp := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	needsNorm, err := ipa.NeedsZipNormalization(tmp)
+	if err != nil || needsNorm {
+		t.Fatalf("%s: NeedsZipNormalization = (%v, %v), want (false, nil)", name, needsNorm, err)
+	}
+}
+
+func TestLegacyUnnormalizedIpaAutoNormalizesOnShareAndExport(t *testing.T) {
+	const dsid uint64 = 800_001
+	dataDir := t.TempDir()
+	backend := &multiAccountDrmBackend{drmAppleBackend: newDrmAppleBackend()}
+	h := launchDrmHarness(t, dataDir, false, backend)
+	defer h.close()
+
+	h.login(t, "800001")
+	waitDrmStatus(t, h, wire.DrmReady)
+
+	boundRaw := detailsAndBoundIpaFixture(t, "com.example.legacy", "Legacy App", uint32(dsid), 5, modelKeyForTestAccount(dsid), "800001@example.test")
+	portableId := doImport(t, h.client, importRequest(t, h.http.URL, h.csrf, "legacy-bound.ipa", boundRaw), 201)
+	h.request(t, "POST", "/api/library/unbind/"+portableId, nil, 200, nil)
+
+	openId := doImport(t, h.client, importRequest(t, h.http.URL, h.csrf, "legacy-open.ipa", importFixture(t, "com.example.open", "Open App")), 201)
+
+	portablePath := filepath.Join(dataDir, "packages", portableId+".ipa")
+	openPath := filepath.Join(dataDir, "packages", openId+".ipa")
+	rewriteAsLegacyUnnormalizedZip(t, portablePath)
+	rewriteAsLegacyUnnormalizedZip(t, openPath)
+
+	var share wire.Share
+	h.request(t, "POST", "/api/shares", wire.ShareRequest{
+		Ids:        []string{portableId},
+		TargetDsid: "800001",
+	}, 201, &share)
+
+	needsNorm, err := ipa.NeedsZipNormalization(portablePath)
+	if err != nil || needsNorm {
+		t.Fatalf("after share, on-disk portable IPA NeedsZipNormalization = (%v, %v), want (false, nil)", needsNorm, err)
+	}
+	delivered := fetchBytes(t, h.client, h.dist.URL+"/packages/"+share.Id+"/"+portableId+".ipa")
+	assertArchiveBytesNormalized(t, "shared-overlay.ipa", delivered)
+	checkArchiveSinfAndNoManifest(t, delivered, uint32(dsid), 5, modelKeyForTestAccount(dsid), true)
+
+	h.request(t, "POST", "/api/shares/stop", wire.Selection{Ids: []string{share.Id}}, 204, nil)
+	rewriteAsLegacyUnnormalizedZip(t, portablePath)
+
+	var expPortable wire.FileExport
+	h.request(t, "POST", "/api/library/export", wire.ExportRequest{
+		Ids:  []string{portableId},
+		Mode: wire.ExportPortable,
+	}, 201, &expPortable)
+	needsNorm, err = ipa.NeedsZipNormalization(portablePath)
+	if err != nil || needsNorm {
+		t.Fatalf("after portable export, on-disk portable IPA NeedsZipNormalization = (%v, %v), want (false, nil)", needsNorm, err)
+	}
+	portableBytes := fetchBytes(t, h.client, h.http.URL+expPortable.Url)
+	assertArchiveBytesNormalized(t, "exported-portable.ipa", portableBytes)
+	zrPort, err := zip.NewReader(bytes.NewReader(portableBytes), int64(len(portableBytes)))
+	if err != nil || len(zrPort.File) == 0 || zrPort.File[len(zrPort.File)-1].Name != ipa.PortableManifestFilename {
+		t.Fatalf("portable export missing manifest at tail: err=%v files=%d", err, len(zrPort.File))
+	}
+
+	var expOpen wire.FileExport
+	h.request(t, "POST", "/api/library/export", wire.ExportRequest{
+		Ids:  []string{openId},
+		Mode: wire.ExportPortable,
+	}, 201, &expOpen)
+	needsNorm, err = ipa.NeedsZipNormalization(openPath)
+	if err != nil || needsNorm {
+		t.Fatalf("after open export, on-disk open IPA NeedsZipNormalization = (%v, %v), want (false, nil)", needsNorm, err)
+	}
+	openBytes := fetchBytes(t, h.client, h.http.URL+expOpen.Url)
+	assertArchiveBytesNormalized(t, "exported-open.ipa", openBytes)
 }

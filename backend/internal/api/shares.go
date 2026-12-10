@@ -147,6 +147,9 @@ func (a *Server) startShare(r *http.Request, v visit, input wire.ShareRequest) (
 		return wire.Share{}, err
 	}
 	a.ensureStoreProjections(r.Context())
+	if err := a.library.EnsureNormalized(r.Context(), v.actor.Scope(), input.Selection()); err != nil {
+		return wire.Share{}, err
+	}
 	defer a.library.LockFilesRead()()
 	share, err := sharing.Start(r.Context(), a.db, v.actor.Scope(), v.actor.ShareOwner(), v.space.Id, input.Selection(), a.resolveDrmTarget(r, v, input.TargetDsid))
 	rawlog.Log("share start count=%d target_selected=%t has_target_account=%t error=%s",

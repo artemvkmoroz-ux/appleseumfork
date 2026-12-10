@@ -99,6 +99,9 @@ func (s *Service) Prepare(ctx context.Context, exports *Exports, scope db.Scope,
 	for i, file := range files {
 		ids[i] = file.Id
 	}
+	if err := s.ensureNormalizedIds(ctx, ids); err != nil {
+		return "", err
+	}
 
 	var ticketSinfs map[string]map[string][]byte
 	if input.Mode == wire.ExportAccount {

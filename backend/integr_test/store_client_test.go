@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hyperion-cs/appleseum/applekit/ipa"
+
 	server "appleseum/backend/internal/app"
 	"appleseum/backend/internal/session"
 	"appleseum/backend/internal/storeclient"
@@ -240,5 +242,106 @@ func TestStoreRoutesLocalUnauthenticatedAndPublicService(t *testing.T) {
 	apiJson(t, pubClient, pubSrv.URL, pubState.Csrf, http.MethodGet, "/api/store/catalog", nil, http.StatusOK, &page)
 	if page.Total != 1 {
 		t.Fatalf("service account could not read store catalog: %+v", page)
+	}
+}
+
+func buildLegacyStoreFixtureIpa(t *testing.T, bundle, name, version, build string) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	plist := `<plist><dict><key>CFBundleIdentifier</key><string>` + bundle + `</string><key>CFBundleDisplayName</key><string>` + name + `</string><key>CFBundleVersion</key><string>` + build + `</string><key>CFBundleShortVersionString</key><string>` + version + `</string><key>MinimumOSVersion</key><string>15.0</string><key>CFBundleExecutable</key><string>App</string></dict></plist>`
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: "Payload/App.app/Info.plist", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(plist)); err != nil {
+		t.Fatal(err)
+	}
+	macho := make([]byte, 32)
+	binary.LittleEndian.PutUint32(macho[0:4], 0xfeedfacf)
+	binary.LittleEndian.PutUint32(macho[4:8], 0x0100000c)
+	binary.LittleEndian.PutUint32(macho[12:16], 2)
+	ew, err := zw.CreateHeader(&zip.FileHeader{Name: "Payload/App.app/App", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ew.Write(macho); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	tmp := filepath.Join(t.TempDir(), "legacy-store.ipa")
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	needsNorm, err := ipa.NeedsZipNormalization(tmp)
+	if err != nil || !needsNorm {
+		t.Fatalf("expected legacy store fixture to require normalization, got (%v, %v)", needsNorm, err)
+	}
+	sum := sha256.Sum256(raw)
+	return raw, hex.EncodeToString(sum[:])
+}
+
+func TestStoreDownloadNormalizesLegacyZip(t *testing.T) {
+	ipaBytes, ipaSha := buildLegacyStoreFixtureIpa(t, "com.example.storeapp", "Store App", "1.5", "15")
+	upstream := startStoreUpstream(t, ipaBytes, ipaSha)
+
+	localDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(localDir, "packages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	localApp, err := newTestServer(server.Config{
+		DataDir: localDir,
+		StoreSources: []storeclient.StoreConfig{{
+			Id:       storeindex.DefStoreId,
+			Name:     storeindex.DefStoreName,
+			IndexUrl: upstream.URL + "/index.v2.zip",
+		}},
+		StoreHttpClient: upstream.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer localApp.Close()
+
+	localSrv := httptest.NewServer(localApp.Handler())
+	defer localSrv.Close()
+	localClient := localSrv.Client()
+
+	var localState wire.State
+	apiJson(t, localClient, localSrv.URL, "", http.MethodGet, "/api/state", nil, http.StatusOK, &localState)
+
+	apiJson(t, localClient, localSrv.URL, localState.Csrf, http.MethodPost, "/api/store/downloads", wire.StoreDownloadRequest{
+		Selection: wire.Selection{Ids: []string{"com.example.storeapp"}},
+	}, http.StatusAccepted, nil)
+
+	var doneItem wire.LibraryItem
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var libPage wire.LibraryPage
+		apiJson(t, localClient, localSrv.URL, localState.Csrf, http.MethodGet, "/api/library", nil, http.StatusOK, &libPage)
+		if len(libPage.Items) == 1 && libPage.Items[0].Status == wire.Done {
+			doneItem = libPage.Items[0]
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if doneItem.Id == "" {
+		t.Fatal("store download did not complete")
+	}
+
+	pkgPath := filepath.Join(localDir, "packages", doneItem.Id+".ipa")
+	needsNorm, err := ipa.NeedsZipNormalization(pkgPath)
+	if err != nil || needsNorm {
+		t.Fatalf("published store package NeedsZipNormalization = (%v, %v), want (false, nil)", needsNorm, err)
+	}
+	stat, err := os.Stat(pkgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doneItem.Size != stat.Size() {
+		t.Fatalf("library entry Size = %d, want normalized file size %d", doneItem.Size, stat.Size())
 	}
 }
