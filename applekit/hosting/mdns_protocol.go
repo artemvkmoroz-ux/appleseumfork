@@ -22,6 +22,7 @@ const (
 	mdnsCacheFlushMask   = 0x8000
 	mdnsProbeCount       = 2
 	mdnsProbeInterval    = 200 * time.Millisecond
+	mdnsTypeNsec         dnsmessage.Type = 47
 )
 
 var (
@@ -52,9 +53,11 @@ type mdnsQuery struct {
 	questions []dnsmessage.Question
 	wantA     bool
 	wantAaaa  bool
+	wantAny   bool
+	wantOther bool
 }
 
-// parseMdnsQuery extracts any A/AAAA questions targeting wireName from packet.
+// parseMdnsQuery extracts any questions targeting wireName from packet.
 func parseMdnsQuery(packet []byte, wireName string) (mdnsQuery, bool) {
 	var msg dnsmessage.Message
 	if err := msg.Unpack(packet); err != nil || msg.Response {
@@ -65,21 +68,28 @@ func parseMdnsQuery(packet []byte, wireName string) (mdnsQuery, bool) {
 		if !strings.EqualFold(question.Name.String(), wireName) {
 			continue
 		}
+		class := question.Class &^ dnsmessage.Class(mdnsCacheFlushMask)
+		if class != dnsmessage.ClassINET && class != dnsmessage.ClassANY {
+			continue
+		}
 		switch question.Type {
 		case dnsmessage.TypeA:
 			query.wantA = true
 		case dnsmessage.TypeAAAA:
 			query.wantAaaa = true
 		case dnsmessage.TypeALL:
-			query.wantA, query.wantAaaa = true, true
-		default:
+			query.wantA, query.wantAaaa, query.wantAny = true, true, true
+		case mdnsTypeNsec:
+			// RFC 6762 §6.1: never synthesize negative NSEC answers for an NSEC query.
 			continue
+		default:
+			query.wantOther = true
 		}
 		echoed := question
-		echoed.Class &^= dnsmessage.Class(mdnsCacheFlushMask)
+		echoed.Class = class
 		query.questions = append(query.questions, echoed)
 	}
-	if !query.wantA && !query.wantAaaa {
+	if !query.wantA && !query.wantAaaa && !query.wantOther {
 		return mdnsQuery{}, false
 	}
 	return query, true
@@ -133,7 +143,69 @@ func buildMdnsProbe(wireName string) ([]byte, error) {
 	return msg.Pack()
 }
 
-// buildMdnsResponse encodes an authoritative mDNS response with A/AAAA records for wireName.
+// encodeUncompressedDnsName encodes a trailing-dot DNS name in uncompressed wire format.
+func encodeUncompressedDnsName(wireName string) ([]byte, error) {
+	trimmed, ok := strings.CutSuffix(wireName, ".")
+	if !ok {
+		return nil, fmt.Errorf("invalid DNS wire name %q", wireName)
+	}
+	if trimmed == "" {
+		return []byte{0x00}, nil
+	}
+	labels := strings.Split(trimmed, ".")
+	out := make([]byte, 0, len(wireName)+1)
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return nil, fmt.Errorf("invalid DNS label %q in %q", label, wireName)
+		}
+		out = append(out, byte(len(label)))
+		out = append(out, label...)
+	}
+	out = append(out, 0x00)
+	return out, nil
+}
+
+// buildMdnsNsecRecord builds an RFC 6762 §6.1 NSEC resource record for the advertised A/AAAA types.
+func buildMdnsNsecRecord(name dnsmessage.Name, wireName string, hasA, hasAaaa bool, ttl uint32, cacheFlush bool) (dnsmessage.Resource, error) {
+	if !hasA && !hasAaaa {
+		return dnsmessage.Resource{}, errors.New("no advertised record types for mDNS NSEC")
+	}
+	nextName, err := encodeUncompressedDnsName(wireName)
+	if err != nil {
+		return dnsmessage.Resource{}, err
+	}
+	var bitmap []byte
+	switch {
+	case hasA && hasAaaa:
+		bitmap = []byte{0x00, 0x04, 0x40, 0x00, 0x00, 0x08}
+	case hasA:
+		bitmap = []byte{0x00, 0x01, 0x40}
+	default:
+		bitmap = []byte{0x00, 0x04, 0x00, 0x00, 0x00, 0x08}
+	}
+	rdata := make([]byte, 0, len(nextName)+len(bitmap))
+	rdata = append(rdata, nextName...)
+	rdata = append(rdata, bitmap...)
+
+	class := dnsmessage.ClassINET
+	if cacheFlush {
+		class |= dnsmessage.Class(mdnsCacheFlushMask)
+	}
+	return dnsmessage.Resource{
+		Header: dnsmessage.ResourceHeader{
+			Name:  name,
+			Type:  mdnsTypeNsec,
+			Class: class,
+			TTL:   ttl,
+		},
+		Body: &dnsmessage.UnknownResource{
+			Type: mdnsTypeNsec,
+			Data: rdata,
+		},
+	}, nil
+}
+
+// buildMdnsResponse encodes an authoritative mDNS response with A/AAAA records and an NSEC additional record.
 func buildMdnsResponse(wireName string, ips []netip.Addr, ttl uint32, cacheFlush bool) ([]byte, error) {
 	name, err := dnsmessage.NewName(wireName)
 	if err != nil {
@@ -147,11 +219,77 @@ func buildMdnsResponse(wireName string, ips []netip.Addr, ttl uint32, cacheFlush
 	if len(answers) == 0 {
 		return nil, errors.New("no usable IP addresses for mDNS response")
 	}
+	var hasA, hasAaaa bool
+	for _, ans := range answers {
+		switch ans.Header.Type {
+		case dnsmessage.TypeA:
+			hasA = true
+		case dnsmessage.TypeAAAA:
+			hasAaaa = true
+		}
+	}
+	nsec, err := buildMdnsNsecRecord(name, wireName, hasA, hasAaaa, ttl, cacheFlush)
+	if err != nil {
+		return nil, err
+	}
 	msg := dnsmessage.Message{
-		Header:  dnsmessage.Header{Response: true, Authoritative: true},
-		Answers: answers,
+		Header:      dnsmessage.Header{Response: true, Authoritative: true},
+		Answers:     answers,
+		Additionals: []dnsmessage.Resource{nsec},
 	}
 	return msg.Pack()
+}
+
+// buildMdnsQueryReply builds either a legacy unicast reply or a standard mDNS reply with NSEC records.
+func buildMdnsQueryReply(query mdnsQuery, wireName string, targetIps []netip.Addr, legacyUnicast bool) ([]byte, bool) {
+	var hasA, hasAaaa bool
+	var answerIps []netip.Addr
+	for _, rawIp := range targetIps {
+		ip := rawIp.Unmap()
+		if !usableMdnsIp(ip) {
+			continue
+		}
+		if ip.Is4() {
+			hasA = true
+			if query.wantA {
+				answerIps = append(answerIps, ip)
+			}
+		} else if ip.Is6() {
+			hasAaaa = true
+			if query.wantAaaa {
+				answerIps = append(answerIps, ip)
+			}
+		}
+	}
+	if !hasA && !hasAaaa {
+		return nil, false
+	}
+	if legacyUnicast {
+		pkt, err := buildMdnsLegacyUnicastResponse(query, wireName, answerIps)
+		return pkt, err == nil
+	}
+	missingRequested := (!query.wantAny && ((query.wantA && !hasA) || (query.wantAaaa && !hasAaaa))) || query.wantOther
+	name, err := dnsmessage.NewName(wireName)
+	if err != nil {
+		return nil, false
+	}
+	class := dnsmessage.ClassINET | dnsmessage.Class(mdnsCacheFlushMask)
+	answers := buildMdnsAnswers(name, answerIps, class, mdnsRecordTtl)
+	nsec, err := buildMdnsNsecRecord(name, wireName, hasA, hasAaaa, mdnsRecordTtl, true)
+	if err != nil {
+		return nil, false
+	}
+	msg := dnsmessage.Message{
+		Header: dnsmessage.Header{Response: true, Authoritative: true},
+	}
+	if missingRequested || len(answers) == 0 {
+		msg.Answers = append(answers, nsec)
+	} else {
+		msg.Answers = answers
+		msg.Additionals = []dnsmessage.Resource{nsec}
+	}
+	pkt, err := msg.Pack()
+	return pkt, err == nil
 }
 
 // buildMdnsLegacyUnicastResponse encodes an RFC 6762 §6.7 unicast reply for a one-shot

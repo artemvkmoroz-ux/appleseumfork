@@ -1,6 +1,7 @@
 package hosting
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/netip"
@@ -59,8 +60,20 @@ func TestParseMdnsQuery(t *testing.T) {
 	if q, ok := parseMdnsQuery(packQuery(1, false, name, dnsmessage.TypeAAAA, dnsmessage.ClassINET), wire); !ok || q.wantA || !q.wantAaaa {
 		t.Fatalf("TypeAAAA: got (%+v, %t), want (wantAaaa=true)", q, ok)
 	}
-	if q, ok := parseMdnsQuery(packQuery(2, false, name, dnsmessage.TypeALL, dnsmessage.ClassINET), wire); !ok || !q.wantA || !q.wantAaaa {
-		t.Fatalf("TypeALL: got (%+v, %t), want both true", q, ok)
+	if q, ok := parseMdnsQuery(packQuery(2, false, name, dnsmessage.TypeALL, dnsmessage.ClassINET), wire); !ok || !q.wantA || !q.wantAaaa || !q.wantAny {
+		t.Fatalf("TypeALL: got (%+v, %t), want all true", q, ok)
+	}
+	if q, ok := parseMdnsQuery(packQuery(5, false, name, dnsmessage.TypeHTTPS, dnsmessage.ClassINET|dnsmessage.Class(mdnsCacheFlushMask)), wire); !ok || !q.wantOther || q.wantA || q.wantAaaa || len(q.questions) != 1 || q.questions[0].Class != dnsmessage.ClassINET {
+		t.Fatalf("TypeHTTPS: got (%+v, %t), want wantOther=true with QU cleared", q, ok)
+	}
+	if q, ok := parseMdnsQuery(packQuery(6, false, name, dnsmessage.TypeTXT, dnsmessage.ClassANY), wire); !ok || !q.wantOther || len(q.questions) != 1 || q.questions[0].Type != dnsmessage.TypeTXT {
+		t.Fatalf("TypeTXT: got (%+v, %t), want wantOther=true", q, ok)
+	}
+	if _, ok := parseMdnsQuery(packQuery(7, false, name, mdnsTypeNsec, dnsmessage.ClassINET), wire); ok {
+		t.Fatal("TypeNSEC query should be ignored")
+	}
+	if _, ok := parseMdnsQuery(packQuery(8, false, name, dnsmessage.TypeA, dnsmessage.ClassCHAOS), wire); ok {
+		t.Fatal("Non-IN/ANY class should be ignored")
 	}
 	if _, ok := parseMdnsQuery(packQuery(3, true, name, dnsmessage.TypeA, dnsmessage.ClassINET), wire); ok {
 		t.Fatal("Response packet should be ignored")
@@ -157,6 +170,29 @@ func TestBuildMdnsProbeAndResponse(t *testing.T) {
 			t.Fatalf("unexpected answer header: %+v", ans.Header)
 		}
 	}
+	wantNextName := []byte{
+		9, 'a', 'p', 'p', 'l', 'e', 's', 'e', 'u', 'm',
+		5, 'l', 'o', 'c', 'a', 'l',
+		0,
+	}
+	assertNsecResource := func(t *testing.T, res dnsmessage.Resource, wantTtl uint32, wantBitmap []byte) {
+		t.Helper()
+		if res.Header.Name.String() != wire || res.Header.Type != mdnsTypeNsec || res.Header.Class != wantClass || res.Header.TTL != wantTtl {
+			t.Fatalf("unexpected NSEC header: %+v", res.Header)
+		}
+		unknown, ok := res.Body.(*dnsmessage.UnknownResource)
+		if !ok || unknown.Type != mdnsTypeNsec {
+			t.Fatalf("unexpected NSEC body: %T (%+v)", res.Body, res.Body)
+		}
+		wantData := append(append([]byte(nil), wantNextName...), wantBitmap...)
+		if !bytes.Equal(unknown.Data, wantData) {
+			t.Fatalf("NSEC RDATA = %x, want %x", unknown.Data, wantData)
+		}
+	}
+	if len(resp.Additionals) != 1 {
+		t.Fatalf("got %d additionals, want 1 NSEC", len(resp.Additionals))
+	}
+	assertNsecResource(t, resp.Additionals[0], mdnsRecordTtl, []byte{0x00, 0x04, 0x40, 0x00, 0x00, 0x08})
 
 	goodbye, err := buildMdnsResponse(wire, []netip.Addr{netip.MustParseAddr("192.168.1.42")}, 0, true)
 	if err != nil {
@@ -169,10 +205,134 @@ func TestBuildMdnsProbeAndResponse(t *testing.T) {
 	if len(goodbyeMsg.Answers) != 1 || goodbyeMsg.Answers[0].Header.TTL != 0 {
 		t.Fatalf("unexpected goodbye answers: %+v", goodbyeMsg.Answers)
 	}
+	if len(goodbyeMsg.Additionals) != 1 {
+		t.Fatalf("goodbye missing NSEC additional: %+v", goodbyeMsg.Additionals)
+	}
+	assertNsecResource(t, goodbyeMsg.Additionals[0], 0, []byte{0x00, 0x01, 0x40})
 
 	if _, err := buildMdnsResponse(wire, []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("fe80::1")}, mdnsRecordTtl, true); err == nil {
 		t.Fatal("expected error when no routable IPs are supplied")
 	}
+}
+
+func TestBuildMdnsQueryReply(t *testing.T) {
+	const wire = "appleseum.local."
+	name := dnsmessage.MustNewName(wire)
+	wantClass := dnsmessage.ClassINET | dnsmessage.Class(mdnsCacheFlushMask)
+	wantNextName := []byte{
+		9, 'a', 'p', 'p', 'l', 'e', 's', 'e', 'u', 'm',
+		5, 'l', 'o', 'c', 'a', 'l',
+		0,
+	}
+
+	packPacket := func(id uint16, types ...dnsmessage.Type) []byte {
+		t.Helper()
+		questions := make([]dnsmessage.Question, 0, len(types))
+		for _, typ := range types {
+			questions = append(questions, dnsmessage.Question{Name: name, Type: typ, Class: dnsmessage.ClassINET})
+		}
+		msg := dnsmessage.Message{Header: dnsmessage.Header{ID: id}, Questions: questions}
+		pkt, err := msg.Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pkt
+	}
+	unpackReply := func(t *testing.T, targetIps []netip.Addr, legacyUnicast bool, id uint16, types ...dnsmessage.Type) dnsmessage.Message {
+		t.Helper()
+		query, ok := parseMdnsQuery(packPacket(id, types...), wire)
+		if !ok {
+			t.Fatalf("parseMdnsQuery(%v) returned false", types)
+		}
+		pkt, ok := buildMdnsQueryReply(query, wire, targetIps, legacyUnicast)
+		if !ok {
+			t.Fatalf("buildMdnsQueryReply(%v, legacy=%t) returned false", types, legacyUnicast)
+		}
+		var msg dnsmessage.Message
+		if err := msg.Unpack(pkt); err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	assertNsec := func(t *testing.T, res dnsmessage.Resource, wantBitmap []byte) {
+		t.Helper()
+		if res.Header.Name.String() != wire || res.Header.Type != mdnsTypeNsec || res.Header.Class != wantClass || res.Header.TTL != mdnsRecordTtl {
+			t.Fatalf("unexpected NSEC header: %+v", res.Header)
+		}
+		unknown, ok := res.Body.(*dnsmessage.UnknownResource)
+		if !ok {
+			t.Fatalf("unexpected NSEC body: %T", res.Body)
+		}
+		wantData := append(append([]byte(nil), wantNextName...), wantBitmap...)
+		if !bytes.Equal(unknown.Data, wantData) {
+			t.Fatalf("NSEC RDATA = %x, want %x", unknown.Data, wantData)
+		}
+	}
+
+	v4Only := []netip.Addr{netip.MustParseAddr("192.168.1.42"), netip.MustParseAddr("fe80::1")}
+	v4Bitmap := []byte{0x00, 0x01, 0x40}
+	v6Only := []netip.Addr{netip.MustParseAddr("fd00::42")}
+	v6Bitmap := []byte{0x00, 0x04, 0x00, 0x00, 0x00, 0x08}
+	dualStack := []netip.Addr{netip.MustParseAddr("192.168.1.42"), netip.MustParseAddr("fd00::42")}
+	dualBitmap := []byte{0x00, 0x04, 0x40, 0x00, 0x00, 0x08}
+
+	// IPv4-only target.
+	msg := unpackReply(t, v4Only, false, 0, dnsmessage.TypeA)
+	if len(msg.Answers) != 1 || msg.Answers[0].Header.Type != dnsmessage.TypeA || len(msg.Additionals) != 1 {
+		t.Fatalf("v4 A reply = (%+v, %+v)", msg.Answers, msg.Additionals)
+	}
+	assertNsec(t, msg.Additionals[0], v4Bitmap)
+
+	msg = unpackReply(t, v4Only, false, 0, dnsmessage.TypeAAAA)
+	if len(msg.Answers) != 1 || len(msg.Additionals) != 0 {
+		t.Fatalf("v4 AAAA reply = (%+v, %+v)", msg.Answers, msg.Additionals)
+	}
+	assertNsec(t, msg.Answers[0], v4Bitmap)
+
+	msg = unpackReply(t, v4Only, false, 0, dnsmessage.TypeHTTPS)
+	if len(msg.Answers) != 1 || len(msg.Additionals) != 0 {
+		t.Fatalf("v4 HTTPS reply = (%+v, %+v)", msg.Answers, msg.Additionals)
+	}
+	assertNsec(t, msg.Answers[0], v4Bitmap)
+
+	msg = unpackReply(t, v4Only, false, 0, dnsmessage.TypeA, dnsmessage.TypeAAAA)
+	if len(msg.Answers) != 2 || msg.Answers[0].Header.Type != dnsmessage.TypeA || len(msg.Additionals) != 0 {
+		t.Fatalf("v4 A+AAAA reply = (%+v, %+v)", msg.Answers, msg.Additionals)
+	}
+	assertNsec(t, msg.Answers[1], v4Bitmap)
+
+	msg = unpackReply(t, v4Only, false, 0, dnsmessage.TypeALL)
+	if len(msg.Answers) != 1 || msg.Answers[0].Header.Type != dnsmessage.TypeA || len(msg.Additionals) != 1 {
+		t.Fatalf("v4 ANY reply = (%+v, %+v)", msg.Answers, msg.Additionals)
+	}
+	assertNsec(t, msg.Additionals[0], v4Bitmap)
+
+	for _, typ := range []dnsmessage.Type{dnsmessage.TypeAAAA, dnsmessage.TypeHTTPS} {
+		msg = unpackReply(t, v4Only, true, 0x2233, typ)
+		if msg.ID != 0x2233 || !msg.Response || msg.RCode != dnsmessage.RCodeSuccess || len(msg.Answers) != 0 || len(msg.Additionals) != 0 || len(msg.Questions) != 1 || msg.Questions[0].Type != typ {
+			t.Fatalf("legacy unicast %v reply = %+v", typ, msg)
+		}
+	}
+
+	// IPv6-only target.
+	msg = unpackReply(t, v6Only, false, 0, dnsmessage.TypeA)
+	if len(msg.Answers) != 1 || len(msg.Additionals) != 0 {
+		t.Fatalf("v6 A reply = (%+v, %+v)", msg.Answers, msg.Additionals)
+	}
+	assertNsec(t, msg.Answers[0], v6Bitmap)
+
+	// Dual-stack target.
+	msg = unpackReply(t, dualStack, false, 0, dnsmessage.TypeA)
+	if len(msg.Answers) != 1 || msg.Answers[0].Header.Type != dnsmessage.TypeA || len(msg.Additionals) != 1 {
+		t.Fatalf("dual-stack A reply = (%+v, %+v)", msg.Answers, msg.Additionals)
+	}
+	assertNsec(t, msg.Additionals[0], dualBitmap)
+
+	msg = unpackReply(t, dualStack, false, 0, dnsmessage.TypeHTTPS)
+	if len(msg.Answers) != 1 || len(msg.Additionals) != 0 {
+		t.Fatalf("dual-stack HTTPS reply = (%+v, %+v)", msg.Answers, msg.Additionals)
+	}
+	assertNsec(t, msg.Answers[0], dualBitmap)
 }
 
 func TestMdnsResponseConflict(t *testing.T) {
@@ -195,9 +355,27 @@ func TestMdnsResponseConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	nsecQuery, ok := parseMdnsQuery(func() []byte {
+		msg := dnsmessage.Message{Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(wire), Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET}}}
+		pkt, _ := msg.Pack()
+		return pkt
+	}(), wire)
+	if !ok {
+		t.Fatal("expected valid AAAA query")
+	}
+	nsecOnly, ok := buildMdnsQueryReply(nsecQuery, wire, []netip.Addr{netip.MustParseAddr("192.168.1.99")}, false)
+	if !ok {
+		t.Fatal("expected NSEC-only negative reply")
+	}
 
 	if !mdnsResponseConflict(ownV4, wire, nil, true) {
 		t.Fatal("probe mode should treat any positive-TTL answer as a conflict")
+	}
+	if mdnsResponseConflict(nsecOnly, wire, nil, true) {
+		t.Fatal("NSEC-only negative response should not trigger probe conflict")
+	}
+	if mdnsResponseConflict(nsecOnly, wire, own, false) {
+		t.Fatal("NSEC-only negative response should not trigger runtime conflict")
 	}
 	if mdnsResponseConflict(goodbye, wire, nil, true) {
 		t.Fatal("goodbye (TTL=0) should not trigger conflict")
