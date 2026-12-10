@@ -132,6 +132,17 @@ const (
 const (
 	PreflightSignatureOk      PreflightSignature = "ok"
 	PreflightSignatureWarning PreflightSignature = "warning"
+	PreflightSignatureInvalid PreflightSignature = "invalid"
+)
+
+const (
+	ProfileNone           ProvisioningProfileType = ""
+	ProfileEnterprise     ProvisioningProfileType = "enterprise"
+	ProfileAdHoc          ProvisioningProfileType = "ad_hoc"
+	ProfileDevelopment    ProvisioningProfileType = "development"
+	ProfileAppStoreUpload ProvisioningProfileType = "app_store_upload"
+	ProfileTestFlight     ProvisioningProfileType = "testflight"
+	ProfileUnknown        ProvisioningProfileType = "unknown"
 )
 
 const (
@@ -230,7 +241,11 @@ var PreflightFairPlays = []PreflightFairPlay{PreflightOpen, PreflightPortable, P
 
 type PreflightSignature string
 
-var PreflightSignatures = []PreflightSignature{PreflightSignatureOk, PreflightSignatureWarning}
+var PreflightSignatures = []PreflightSignature{PreflightSignatureOk, PreflightSignatureWarning, PreflightSignatureInvalid}
+
+type ProvisioningProfileType string
+
+var ProvisioningProfileTypes = []ProvisioningProfileType{ProfileNone, ProfileEnterprise, ProfileAdHoc, ProfileDevelopment, ProfileAppStoreUpload, ProfileTestFlight, ProfileUnknown}
 
 type ExportMode string
 

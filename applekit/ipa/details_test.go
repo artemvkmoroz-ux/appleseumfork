@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/fairplay"
+	"github.com/hyperion-cs/appleseum/applekit/internal/httpx"
 	"howett.net/plist"
 )
 
@@ -1206,5 +1208,371 @@ func TestInspectDetailsItemIdCdHashAndManifestTail(t *testing.T) {
 	}
 	if dNonTail.PortableManifestAtTail {
 		t.Fatal("expected PortableManifestAtTail=false")
+	}
+}
+
+func testLeafCertWithOids(t *testing.T, cn string, parentKey *rsa.PrivateKey, parent *x509.Certificate, criticalOids []asn1.ObjectIdentifier) (*rsa.PrivateKey, *x509.Certificate) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2_048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Hour)
+	var exts []pkix.Extension
+	for _, oid := range criticalOids {
+		exts = append(exts, pkix.Extension{
+			Id:       oid,
+			Critical: true,
+			Value:    []byte{0x05, 0x00},
+		})
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:    big.NewInt(7),
+		Subject:         pkix.Name{CommonName: cn, Organization: []string{"Example Org"}},
+		NotBefore:       now,
+		NotAfter:        now.Add(12 * time.Hour),
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+		ExtraExtensions: exts,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, &key.PublicKey, parentKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, cert
+}
+
+func testCmsEncapSignedData(t *testing.T, payload []byte, leafKey *rsa.PrivateKey, leaf *x509.Certificate) []byte {
+	t.Helper()
+	dataOid, _ := asn1.Marshal(asn1.ObjectIdentifier{1, 2, 840, 113_549, 1, 7, 1})
+	// Split into two constructed OCTET STRING chunks to verify BER concatenation too.
+	mid := len(payload) / 2
+	chunk1 := encodeTestBerTlv(0x04, payload[:mid])
+	chunk2 := encodeTestBerTlv(0x04, payload[mid:])
+	constructedOctet := append([]byte{0x24, 0x80}, append(append(chunk1, chunk2...), 0x00, 0x00)...)
+	encap := encodeTestBerTlv(0x30, append(dataOid, encodeTestBerTlv(0xa0, constructedOctet)...))
+	ver1, _ := asn1.Marshal(1)
+	algSha256, _ := asn1.Marshal(pkix.AlgorithmIdentifier{Algorithm: oidSha256, Parameters: asn1.NullRawValue})
+	digestAlgs := encodeTestBerTlv(0x31, algSha256)
+	certsTag := encodeTestBerTlv(0xa0, leaf.Raw)
+	sum := sha256.Sum256(payload)
+	mdAttr, _ := asn1.Marshal(struct {
+		Oid asn1.ObjectIdentifier
+		Set []asn1.RawValue `asn1:"set"`
+	}{
+		Oid: oidMessageDigest,
+		Set: []asn1.RawValue{{Class: asn1.ClassUniversal, Tag: asn1.TagOctetString, Bytes: sum[:]}},
+	})
+	signedSet := encodeTestBerTlv(0x31, mdAttr)
+	digest := sha256.Sum256(signedSet)
+	sig, err := rsa.SignPKCS1v15(rand.Reader, leafKey, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ias, _ := asn1.Marshal(struct {
+		Issuer asn1.RawValue
+		Serial *big.Int
+	}{Issuer: asn1.RawValue{FullBytes: leaf.RawIssuer}, Serial: leaf.SerialNumber})
+	algSig, _ := asn1.Marshal(pkix.AlgorithmIdentifier{Algorithm: oidSha256WithRsa, Parameters: asn1.NullRawValue})
+	sigOctet, _ := asn1.Marshal(sig)
+	siBody := bytes.Join([][]byte{ver1, ias, algSha256, append([]byte{0xa0}, signedSet[1:]...), algSig, sigOctet}, nil)
+	signerInfosSet := encodeTestBerTlv(0x31, encodeTestBerTlv(0x30, siBody))
+	sdBody := bytes.Join([][]byte{ver1, digestAlgs, encap, certsTag, signerInfosSet}, nil)
+	ctOid, _ := asn1.Marshal(oidSignedData)
+	return encodeTestBerTlv(0x30, append(ctOid, encodeTestBerTlv(0xa0, encodeTestBerTlv(0x30, sdBody))...))
+}
+
+func TestCodeSignAppleCriticalOidsAndRoots(t *testing.T) {
+	httpPool, err := httpx.AppleRootPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	csPool, err := appleCodeSignRoots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if csPool == httpPool || csPool.Equal(httpPool) {
+		t.Fatal("appleCodeSignRoots must extend httpx.AppleRootPool without mutating it")
+	}
+	for _, item := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"apple-root-g2.pem", appleRootG2},
+		{"apple-root-g3.pem", appleRootG3},
+	} {
+		block, _ := pem.Decode(item.raw)
+		if block == nil {
+			t.Fatalf("failed to decode %s", item.name)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatalf("parse %s: %v", item.name, err)
+		}
+		if _, err := cert.Verify(x509.VerifyOptions{Roots: csPool, CurrentTime: cert.NotBefore.Add(time.Hour)}); err != nil {
+			t.Fatalf("%s did not verify against appleCodeSignRoots: %v", item.name, err)
+		}
+		if _, err := cert.Verify(x509.VerifyOptions{Roots: httpPool, CurrentTime: cert.NotBefore.Add(time.Hour)}); err == nil {
+			t.Fatalf("%s unexpectedly verified against httpx.AppleRootPool", item.name)
+		}
+	}
+
+	rootKey, rootCert := testCaCert(t, "Test Apple Root CA")
+	interKey, interCert := testIntermediateCert(t, "Apple Worldwide Developer Relations Certification Authority", rootKey, rootCert)
+	pool := x509.NewCertPool()
+	pool.AddCert(rootCert)
+
+	// Apple Distribution leaf cert with critical 1.2.840.113635.100.6.1.4 & .7 must pass.
+	distKey, distCert := testLeafCertWithOids(t, "Apple Distribution: Example Org", interKey, interCert, []asn1.ObjectIdentifier{
+		{1, 2, 840, 113_635, 100, 6, 1, 4},
+		{1, 2, 840, 113_635, 100, 6, 1, 7},
+	})
+	cd := testCodeDirectory("com.example.dist", "TEAMDIST", false)
+	cmsDist := testSignedDataBer(t, cd, distKey, distCert, interCert, false)
+	distPath := filepath.Join(t.TempDir(), "dist.ipa")
+	writeFixtureZip(t, distPath, map[string][]byte{
+		"Payload/App.app/Info.plist": []byte(`<plist><dict><key>CFBundleIdentifier</key><string>com.example.dist</string><key>CFBundleVersion</key><string>1</string><key>CFBundleExecutable</key><string>App</string></dict></plist>`),
+		"Payload/App.app/App":        testThinMacho(0, cd, cmsDist),
+	})
+	details, err := inspectDetailsWithRoots(distPath, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details.CodeSign.Status != CodeSignAppleDeveloper {
+		t.Fatalf("got %q with Apple critical marker OIDs, want %q", details.CodeSign.Status, CodeSignAppleDeveloper)
+	}
+	if details.CodeSign.CertExpiresAt == "" || details.CodeSign.CertExpired {
+		t.Fatalf("expected valid future CertExpiresAt, got %q expired=%v", details.CodeSign.CertExpiresAt, details.CodeSign.CertExpired)
+	}
+
+	// Non-Apple unknown critical OID must still fail verification -> self_signed.
+	badKey, badCert := testLeafCertWithOids(t, "Apple Distribution: Bad Critical", interKey, interCert, []asn1.ObjectIdentifier{
+		{1, 2, 3, 4, 5, 6, 7},
+	})
+	cmsBad := testSignedDataBer(t, cd, badKey, badCert, interCert, false)
+	badPath := filepath.Join(t.TempDir(), "badcrit.ipa")
+	writeFixtureZip(t, badPath, map[string][]byte{
+		"Payload/App.app/Info.plist": []byte(`<plist><dict><key>CFBundleIdentifier</key><string>com.example.dist</string><key>CFBundleVersion</key><string>1</string><key>CFBundleExecutable</key><string>App</string></dict></plist>`),
+		"Payload/App.app/App":        testThinMacho(0, cd, cmsBad),
+	})
+	badDetails, err := inspectDetailsWithRoots(badPath, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if badDetails.CodeSign.Status != CodeSignSelfSigned {
+		t.Fatalf("got %q with non-Apple critical OID, want %q", badDetails.CodeSign.Status, CodeSignSelfSigned)
+	}
+}
+
+func TestProvisioningProfileParsingAndExpiry(t *testing.T) {
+	rootKey, rootCert := testCaCert(t, "Test Apple Root CA")
+	interKey, interCert := testIntermediateCert(t, "Apple WWDR", rootKey, rootCert)
+	devKey, devCert := testLeafCert(t, "Apple Distribution: Example", interKey, interCert)
+	storeKey, storeCert := testLeafCert(t, "Apple iPhone OS Application Signing", interKey, interCert)
+	pool := x509.NewCertPool()
+	pool.AddCert(rootCert)
+
+	cd := testCodeDirectory("com.example.prof", "TEAMPROF", false)
+	cmsDev := testSignedDataBer(t, cd, devKey, devCert, interCert, false)
+	cmsStore := testSignedDataBer(t, cd, storeKey, storeCert, interCert, false)
+	infoPlist := []byte(`<plist><dict><key>CFBundleIdentifier</key><string>com.example.prof</string><key>CFBundleVersion</key><string>1</string><key>CFBundleExecutable</key><string>App</string></dict></plist>`)
+
+	makeProfilePlist := func(doc map[string]any) []byte {
+		raw, err := plist.Marshal(doc, plist.XMLFormat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	futureExp := time.Date(2_030, 1, 15, 12, 0, 0, 0, time.UTC)
+	pastExp := time.Date(2_020, 1, 15, 12, 0, 0, 0, time.UTC)
+	checkAt := time.Date(2_026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	cases := []struct {
+		name        string
+		cms         []byte
+		profileRaw  []byte
+		wantStatus  CodeSignStatus
+		wantType    ProvisioningProfileType
+		wantDevices int
+		wantProfExp bool
+		wantCertExp bool
+		now         time.Time
+	}{
+		{
+			name:        "enterprise_cms",
+			cms:         cmsDev,
+			profileRaw:  testCmsEncapSignedData(t, makeProfilePlist(map[string]any{"ProvisionsAllDevices": true, "ExpirationDate": futureExp, "Entitlements": map[string]any{"get-task-allow": false}}), devKey, devCert),
+			wantStatus:  CodeSignAppleDeveloper,
+			wantType:    ProfileEnterprise,
+			wantDevices: 0,
+			now:         checkAt,
+		},
+		{
+			name:        "adhoc_plain_plist",
+			cms:         cmsDev,
+			profileRaw:  makeProfilePlist(map[string]any{"ProvisionedDevices": []string{"u1", "u2", "u3"}, "ExpirationDate": futureExp, "Entitlements": map[string]any{"get-task-allow": false}}),
+			wantStatus:  CodeSignAppleDeveloper,
+			wantType:    ProfileAdHoc,
+			wantDevices: 3,
+			now:         checkAt,
+		},
+		{
+			name:        "development_cms",
+			cms:         cmsDev,
+			profileRaw:  testCmsEncapSignedData(t, makeProfilePlist(map[string]any{"ProvisionedDevices": []string{"u1"}, "ExpirationDate": futureExp, "Entitlements": map[string]any{"get-task-allow": true}}), devKey, devCert),
+			wantStatus:  CodeSignAppleDeveloper,
+			wantType:    ProfileDevelopment,
+			wantDevices: 1,
+			now:         checkAt,
+		},
+		{
+			name:        "app_store_upload_cms",
+			cms:         cmsDev,
+			profileRaw:  testCmsEncapSignedData(t, makeProfilePlist(map[string]any{"ExpirationDate": futureExp, "Entitlements": map[string]any{"get-task-allow": false}}), devKey, devCert),
+			wantStatus:  CodeSignAppleDeveloper,
+			wantType:    ProfileAppStoreUpload,
+			wantDevices: 0,
+			now:         checkAt,
+		},
+		{
+			name:        "testflight_appstore_cert_with_profile",
+			cms:         cmsStore,
+			profileRaw:  testCmsEncapSignedData(t, makeProfilePlist(map[string]any{"ExpirationDate": futureExp, "Entitlements": map[string]any{"beta-reports-active": true}}), storeKey, storeCert),
+			wantStatus:  CodeSignAppleDeveloper,
+			wantType:    ProfileTestFlight,
+			wantDevices: 0,
+			now:         checkAt,
+		},
+		{
+			name:        "unparseable_profile_unknown",
+			cms:         cmsDev,
+			profileRaw:  []byte("not a valid profile"),
+			wantStatus:  CodeSignAppleDeveloper,
+			wantType:    ProfileUnknown,
+			wantDevices: 0,
+			now:         checkAt,
+		},
+		{
+			name:        "expired_profile_and_cert",
+			cms:         cmsDev,
+			profileRaw:  makeProfilePlist(map[string]any{"ProvisionsAllDevices": true, "ExpirationDate": pastExp}),
+			wantStatus:  CodeSignAppleDeveloper,
+			wantType:    ProfileEnterprise,
+			wantProfExp: true,
+			wantCertExp: true,
+			now:         devCert.NotAfter.Add(time.Hour),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), tc.name+".ipa")
+			writeFixtureZip(t, p, map[string][]byte{
+				"Payload/App.app/Info.plist":               infoPlist,
+				"Payload/App.app/App":                      testThinMacho(0, cd, tc.cms),
+				"Payload/App.app/embedded.mobileprovision": tc.profileRaw,
+			})
+			got, err := inspectDetailsAt(p, pool, tc.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs := got.CodeSign
+			if cs.Status != tc.wantStatus || cs.ProfileType != tc.wantType || cs.ProfileDeviceCount != tc.wantDevices || cs.ProfileExpired != tc.wantProfExp || cs.CertExpired != tc.wantCertExp {
+				t.Fatalf("unexpected CodeSign: %+v", cs)
+			}
+		})
+	}
+}
+
+func TestCodeSignDetailsInstallability(t *testing.T) {
+	cases := []struct {
+		name string
+		cs   CodeSignDetails
+		want CodeSignInstallability
+	}{
+		{
+			name: "app_store_valid",
+			cs:   CodeSignDetails{Status: CodeSignAppleAppStore, Integrity: CodeSignIntegrityValid},
+			want: CodeSignInstallOk,
+		},
+		{
+			name: "app_store_broken_exec",
+			cs:   CodeSignDetails{Status: CodeSignAppleAppStore, Integrity: CodeSignIntegrityExecutableMismatch},
+			want: CodeSignInstallInvalid,
+		},
+		{
+			name: "enterprise_valid",
+			cs:   CodeSignDetails{Status: CodeSignAppleDeveloper, Integrity: CodeSignIntegrityValid, HasProvisioningProfile: true, ProfileType: ProfileEnterprise},
+			want: CodeSignInstallWarning,
+		},
+		{
+			name: "ad_hoc_valid",
+			cs:   CodeSignDetails{Status: CodeSignAppleDeveloper, Integrity: CodeSignIntegrityValid, HasProvisioningProfile: true, ProfileType: ProfileAdHoc, ProfileDeviceCount: 12},
+			want: CodeSignInstallWarning,
+		},
+		{
+			name: "development_valid",
+			cs:   CodeSignDetails{Status: CodeSignAppleDeveloper, Integrity: CodeSignIntegrityValid, HasProvisioningProfile: true, ProfileType: ProfileDevelopment},
+			want: CodeSignInstallWarning,
+		},
+		{
+			name: "testflight_valid",
+			cs:   CodeSignDetails{Status: CodeSignAppleDeveloper, Integrity: CodeSignIntegrityValid, HasProvisioningProfile: true, ProfileType: ProfileTestFlight},
+			want: CodeSignInstallWarning,
+		},
+		{
+			name: "app_store_upload_blocked",
+			cs:   CodeSignDetails{Status: CodeSignAppleDeveloper, Integrity: CodeSignIntegrityValid, HasProvisioningProfile: true, ProfileType: ProfileAppStoreUpload},
+			want: CodeSignInstallInvalid,
+		},
+		{
+			name: "developer_missing_profile_blocked",
+			cs:   CodeSignDetails{Status: CodeSignAppleDeveloper, Integrity: CodeSignIntegrityValid},
+			want: CodeSignInstallInvalid,
+		},
+		{
+			name: "developer_profile_expired_blocked",
+			cs:   CodeSignDetails{Status: CodeSignAppleDeveloper, Integrity: CodeSignIntegrityValid, HasProvisioningProfile: true, ProfileType: ProfileEnterprise, ProfileExpired: true},
+			want: CodeSignInstallInvalid,
+		},
+		{
+			name: "developer_cert_expired_blocked",
+			cs:   CodeSignDetails{Status: CodeSignAppleDeveloper, Integrity: CodeSignIntegrityValid, HasProvisioningProfile: true, ProfileType: ProfileEnterprise, CertExpired: true},
+			want: CodeSignInstallInvalid,
+		},
+		{
+			name: "developer_broken_integrity_blocked",
+			cs:   CodeSignDetails{Status: CodeSignAppleDeveloper, Integrity: CodeSignIntegrityMetadataMismatch, HasProvisioningProfile: true, ProfileType: ProfileEnterprise},
+			want: CodeSignInstallInvalid,
+		},
+		{
+			name: "self_signed_blocked",
+			cs:   CodeSignDetails{Status: CodeSignSelfSigned, Integrity: CodeSignIntegrityValid},
+			want: CodeSignInstallInvalid,
+		},
+		{
+			name: "invalid_blocked",
+			cs:   CodeSignDetails{Status: CodeSignInvalid},
+			want: CodeSignInstallInvalid,
+		},
+		{
+			name: "unsigned_blocked",
+			cs:   CodeSignDetails{Status: CodeSignUnsigned},
+			want: CodeSignInstallInvalid,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cs.Installability(); got != tc.want {
+				t.Fatalf("Installability() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

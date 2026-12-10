@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/cryptoutil"
-	"github.com/hyperion-cs/appleseum/applekit/internal/mt19937"
 )
 
 const (
@@ -93,8 +93,33 @@ func (s *provisioningExchange) finish(ptm, transportKey []byte, commit func(*otp
 	return record, nil
 }
 
-func executeProvisioningStart(environmentId int64, spim []byte, hostUuid [16]byte, at time.Time) (cpim []byte, session provisioningSession, err error) {
-	if err := validateProvisioningStart(spim, hostUuid, at); err != nil {
+func fillNonzeroRandom(dst []byte) error {
+	var raw [64]byte
+	defer clear(raw[:])
+	for i := 0; i < len(dst); {
+		if _, err := rand.Read(raw[:]); err != nil {
+			clear(dst)
+			return err
+		}
+		for _, value := range raw {
+			if value != 0 {
+				dst[i] = value
+				i++
+				if i == len(dst) {
+					return nil
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func executeProvisioningStart(environmentId int64, spim []byte, hostUuid [16]byte, at time.Time) ([]byte, provisioningSession, error) {
+	return executeProvisioningStartWith(environmentId, spim, hostUuid, at, fillNonzeroRandom)
+}
+
+func executeProvisioningStartWith(environmentId int64, spim []byte, hostUuid [16]byte, at time.Time, fill func([]byte) error) (cpim []byte, session provisioningSession, err error) {
+	if err = validateProvisioningStart(spim, hostUuid, at); err != nil {
 		return nil, session, err
 	}
 	session = provisioningSession{
@@ -102,33 +127,52 @@ func executeProvisioningStart(environmentId int64, spim []byte, hostUuid [16]byt
 		unixSecond:    at.Unix(),
 		contextKey:    deriveProvisioningContextKey([240]byte(spim[8:248])),
 	}
-	rng := provisioningRandomStart
-
-	fill := func(dst []byte) { rng.FillNonzero(dst, provisioningRandomMask) }
-
-	fill(session.stream[:])
+	var padding [12]byte
+	var iv, associated [16]byte
+	var plain [160]byte
+	defer func() {
+		clear(padding[:])
+		clear(iv[:])
+		clear(associated[:])
+		clear(plain[:])
+		if err != nil {
+			clear(session.stream[:])
+			clear(session.nonce[:])
+			clear(session.mid[:])
+			clear(session.contextKey[:])
+			session = provisioningSession{}
+		}
+	}()
+	if err = fill(session.stream[:]); err != nil {
+		return nil, session, err
+	}
 	session.stream = encryptProvisioningStream(session.stream)
-	fill(session.nonce[:])
+	if err = fill(session.nonce[:]); err != nil {
+		return nil, session, err
+	}
 	mid := provisioningMachineId(hostUuid)
 	copy(session.mid[:20], mid[:])
-	fill(session.mid[20:40])
-	fill(session.mid[40:60])
-	rng.Next() // Native local session number; it never goes on the wire.
-	var padding [12]byte
-	fill(padding[:])
-	plain := encodeProvisioningPlain(session, padding)
-	var iv, associated [16]byte
-	fill(iv[:])
+	if err = fill(session.mid[20:40]); err != nil {
+		return nil, session, err
+	}
+	if err = fill(session.mid[40:60]); err != nil {
+		return nil, session, err
+	}
+	if err = fill(padding[:]); err != nil {
+		return nil, session, err
+	}
+	plain = encodeProvisioningPlain(session, padding)
+	if err = fill(iv[:]); err != nil {
+		return nil, session, err
+	}
 	provisioningNonceCipher.Decrypt(associated[:], spim[248:264])
 	plainSize, version := len(plain), uint32(5)
 	if environmentId == -1 {
 		plainSize, version = 144, 4
 	}
 	encrypted := encryptProvisioningContext(session.contextKey, iv, associated, plain[:plainSize])
-	clear(plain[:])
-	clear(associated[:])
+	defer clear(encrypted)
 	cpim = packProvisioningCpim(version, spim, iv, encrypted)
-	clear(encrypted)
 	session.valid = true
 	return cpim, session, nil
 }
@@ -270,19 +314,3 @@ func decryptProvisioningContext(key, iv, transportKey [16]byte, input []byte) []
 	cipher.NewCBCDecrypter(block, iv[:]).CryptBlocks(output, input)
 	return output
 }
-
-// Each exchange copies the deterministic generator after 32 warm-up draws.
-var provisioningSeed = cryptoutil.ReadAsset[struct {
-	mt19937.SeedParameters
-	MaskByte byte
-}](formatAssets, "assets/provisioning-seed.bin")
-
-var provisioningRandomStart = func() mt19937.Generator {
-	r := provisioningSeed.NewGenerator()
-	for range 32 {
-		r.Next()
-	}
-	return r
-}()
-
-var provisioningRandomMask = bytes.Repeat([]byte{provisioningSeed.MaskByte}, 256)

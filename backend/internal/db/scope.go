@@ -105,17 +105,3 @@ func (s Scope) versionInLibrarySql(appExpr, ownerExpr, versionIdExpr, displayExp
 		" AND (" + buildExpr + "='' OR f.version=" + buildExpr + ")))"
 	return "EXISTS(" + query + ")"
 }
-
-func (s Scope) shareFilter(query string) (string, []any) {
-	where, args := "WHERE 1=1", []any{}
-	if s.Public && !s.Service {
-		where, args = "WHERE owner_id=?", []any{s.Owner}
-	}
-	if query != "" {
-		owners, ownerArgs := searchIds(shareSearch, query)
-		packages, packageArgs := searchIds(packageSearch, query)
-		where += " AND (id IN (" + owners + ") OR id IN (SELECT share_id FROM share_packages WHERE package_id IN (" + packages + ")))"
-		args = append(append(args, ownerArgs...), packageArgs...)
-	}
-	return where, args
-}

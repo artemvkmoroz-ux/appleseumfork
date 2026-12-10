@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 
 	"appleseum/backend/internal/fault"
+	"appleseum/backend/internal/searchnorm"
 	"appleseum/backend/internal/wire"
 )
 
@@ -31,29 +33,67 @@ func (s Scope) shareSorts() map[string]sortKey {
 	return sorts
 }
 
+func (d *Db) shareFilter(scope Scope, query string) (string, []any) {
+	where, args := "WHERE 1=1", []any{}
+	if scope.Public && !scope.Service {
+		where, args = "WHERE owner_id=?", []any{scope.Owner}
+	}
+	if query != "" {
+		owners, ownerArgs := searchIds(shareSearch, query)
+		packages, packageArgs := searchIds(packageSearch, query)
+		storePred, storeArgs := storeBundleMatchPredicate("p", searchnorm.PrepareQuery(query), d.fallbackStore())
+		if storePred == "0" {
+			where += " AND (id IN (" + owners + ") OR id IN (SELECT share_id FROM share_packages WHERE package_id IN (" + packages + ")))"
+			args = slices.Concat(args, ownerArgs, packageArgs)
+		} else {
+			where += " AND (id IN (" + owners + ") OR id IN (SELECT sp.share_id FROM share_packages sp JOIN packages p ON p.id=sp.package_id WHERE p.id IN (" + packages + ") OR " + storePred + "))"
+			args = slices.Concat(args, ownerArgs, packageArgs, storeArgs)
+		}
+	}
+	return where, args
+}
+
+func (d *Db) shareListCte() (string, []any) {
+	dispExpr, dispArgs := d.storeDisplayNameExpr("cand")
+	cte := `WITH resolved_share_list AS (
+  SELECT s.id,s.owner_id,s.owner_name,s.target_account,s.created_at,
+   (SELECT count(*) FROM share_packages sp WHERE sp.share_id=s.id) AS count,
+   (` + dispExpr + `) AS name,COALESCE(a.icon,'') AS icon
+  FROM shares s
+  JOIN packages cand ON cand.id=(SELECT sp.package_id FROM share_packages sp JOIN packages cand ON cand.id=sp.package_id
+   WHERE sp.share_id=s.id ORDER BY (` + dispExpr + `) COLLATE APP_TEXT, cand.id LIMIT 1)
+  LEFT JOIN app_assets a ON a.account_id=cand.account_id AND a.app_id=cand.app_id
+ )`
+	return cte, slices.Concat(dispArgs, dispArgs)
+}
+
 func scanShare(row scanner) (wire.Share, error) {
-	var item wire.Share
+	item := wire.Share{Items: []wire.ShareItem{}}
 	return item, row.Scan(&item.Id, &item.Name, &item.Icon, &item.Count, &item.Owner, &item.TargetAccount, &item.CreatedAt)
 }
 
 func (d *Db) Shares(ctx context.Context, scope Scope, q Query) (wire.SharePage, error) {
-	where, filter := scope.shareFilter(q.Search)
+	where, filter := d.shareFilter(scope, q.Search)
+	cte, cteArgs := d.shareListCte()
 	return readPage(ctx, d.conn, list{
+		cte:     cte,
+		cteArgs: cteArgs,
 		columns: "id,name,icon,count,owner_name,target_account,created_at",
-		source:  "share_list", where: where, filter: filter, sorts: scope.shareSorts(),
+		source:  "resolved_share_list", where: where, filter: filter, sorts: scope.shareSorts(),
 	}, q, func(item *wire.Share) ([]any, *string) {
 		return []any{&item.Id, &item.Name, &item.Icon, &item.Count, &item.Owner, &item.TargetAccount, &item.CreatedAt}, &item.Cursor
 	})
 }
 
 func (d *Db) Share(ctx context.Context, scope Scope, id string) (wire.Share, error) {
-	where, args := scope.shareFilter("")
-	item, err := scanShare(d.conn.QueryRowContext(ctx, "SELECT id,name,icon,count,owner_name,target_account,created_at FROM share_list "+where+" AND id=?", append(args, id)...))
+	where, args := d.shareFilter(scope, "")
+	cte, cteArgs := d.shareListCte()
+	item, err := scanShare(d.conn.QueryRowContext(ctx, cte+" SELECT id,name,icon,count,owner_name,target_account,created_at FROM resolved_share_list "+where+" AND id=?", slices.Concat(cteArgs, args, []any{id})...))
 	return item, found(err)
 }
 
 func (d *Db) SelectShares(ctx context.Context, scope Scope, query string) ([]string, error) {
-	where, args := scope.shareFilter(query)
+	where, args := d.shareFilter(scope, query)
 	ids, err := collect(ctx, d.conn, value[string], "SELECT id FROM shares "+where+" ORDER BY id LIMIT ?", append(args, wire.MaxSelectionSize+1)...)
 	if err == nil && len(ids) > wire.MaxSelectionSize {
 		return nil, fault.SelectionTooLarge
@@ -62,8 +102,48 @@ func (d *Db) SelectShares(ctx context.Context, scope Scope, query string) ([]str
 }
 
 func (d *Db) ShareCount(ctx context.Context, scope Scope) (int64, error) {
-	where, args := scope.shareFilter("")
+	where, args := d.shareFilter(scope, "")
 	return value[int64](d.conn.QueryRowContext(ctx, "SELECT count(*) FROM shares "+where, args...))
+}
+
+type SharePackageRow struct {
+	ShareId     string
+	Id          string
+	Name        string
+	Bundle      string
+	Source      wire.PackageSource
+	SourceStore string
+	Version     string
+	MinimumOs   string
+	ReleasedAt  string
+	Icon        string
+}
+
+// SharePackages loads the packages of multiple shares ordered identically to share_list.
+func (d *Db) SharePackages(ctx context.Context, shareIds []string) (map[string][]SharePackageRow, error) {
+	out := make(map[string][]SharePackageRow, len(shareIds))
+	if len(shareIds) == 0 {
+		return out, nil
+	}
+	dispExpr, dispArgs := d.storeDisplayNameExpr("p")
+	rows, err := collect(ctx, d.conn, func(row scanner) (SharePackageRow, error) {
+		var r SharePackageRow
+		return r, row.Scan(&r.ShareId, &r.Id, &r.Name, &r.Bundle, &r.Source, &r.SourceStore, &r.Version, &r.MinimumOs, &r.ReleasedAt, &r.Icon)
+	}, `SELECT sp.share_id,p.id,p.name,p.bundle,
+  CASE WHEN p.source!='' THEN p.source WHEN p.app_id>0 THEN 'appstore' ELSE 'import' END,
+  p.source_store,COALESCE(NULLIF(p.display_version,''),p.version),p.minimum_os,p.released_at,
+  COALESCE((SELECT a.icon FROM app_assets a WHERE a.account_id=p.account_id AND a.app_id=p.app_id),'')
+ FROM share_packages sp
+ JOIN packages p ON p.id=sp.package_id
+ WHERE sp.share_id IN (SELECT value FROM json_each(?))
+ ORDER BY (`+dispExpr+`) COLLATE APP_TEXT, p.id`, slices.Concat([]any{jsonArray[string](shareIds)}, dispArgs)...)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.ShareId] = append(out[r.ShareId], r)
+	}
+	return out, nil
 }
 
 type NewShare struct {
@@ -124,11 +204,11 @@ func (d *Db) ClearShares(ctx context.Context) error {
 // an error; naming another owner's share is, as if it did not exist.
 func (d *Db) StopShares(ctx context.Context, scope Scope, input wire.Selection) error {
 	if f := input.Filter; f != nil {
-		where, args := scope.shareFilter(f.Query)
+		where, args := d.shareFilter(scope, f.Query)
 		_, err := d.conn.ExecContext(ctx, "DELETE FROM shares "+where, args...)
 		return err
 	}
-	where, args := scope.shareFilter("")
+	where, args := d.shareFilter(scope, "")
 	ids := jsonArray[string](input.Ids)
 	return d.tx(ctx, func(tx *sql.Tx) error {
 		if scope.Public && !scope.Service {
@@ -147,14 +227,40 @@ func (d *Db) StopShares(ctx context.Context, scope Scope, input wire.Selection) 
 
 type HostedFile struct {
 	Id, Bundle, Version, Name string
+	DisplayName               string
+	Source                    wire.PackageSource
+	SourceStore               string
+	Icon                      string
 	Size                      int64
 }
 
+func scanHostedFile(row scanner) (HostedFile, error) {
+	var f HostedFile
+	return f, row.Scan(&f.Id, &f.Bundle, &f.Version, &f.Name, &f.DisplayName, &f.Source, &f.SourceStore, &f.Icon, &f.Size)
+}
+
+func (d *Db) hostedFileQuery(where string) (string, []any) {
+	dispExpr, dispArgs := d.storeDisplayNameExpr("p")
+	query := `SELECT p.id,p.bundle,p.version,p.name,` + dispExpr + ` AS display_name,
+  CASE WHEN p.source!='' THEN p.source WHEN p.app_id>0 THEN 'appstore' ELSE 'import' END,
+  p.source_store,
+  COALESCE((SELECT a.icon FROM app_assets a WHERE a.account_id=p.account_id AND a.app_id=p.app_id),''),
+  p.size
+ FROM ready_packages p
+ JOIN share_packages sp ON sp.package_id=p.id
+ WHERE ` + where
+	return query, dispArgs
+}
+
 func (d *Db) HostedFiles(ctx context.Context, shareId string) ([]HostedFile, error) {
-	return collect(ctx, d.conn, func(row scanner) (HostedFile, error) {
-		var f HostedFile
-		return f, row.Scan(&f.Id, &f.Bundle, &f.Version, &f.Name, &f.Size)
-	}, "SELECT p.id,p.bundle,p.version,p.name,p.size FROM ready_packages p JOIN share_packages sp ON sp.package_id=p.id WHERE sp.share_id=? ORDER BY p.id", shareId)
+	query, dispArgs := d.hostedFileQuery("sp.share_id=? ORDER BY display_name COLLATE APP_TEXT, p.id")
+	return collect(ctx, d.conn, scanHostedFile, query, slices.Concat(dispArgs, []any{shareId})...)
+}
+
+func (d *Db) HostedPackage(ctx context.Context, shareId, fileId string) (HostedFile, error) {
+	query, dispArgs := d.hostedFileQuery("sp.share_id=? AND sp.package_id=?")
+	item, err := scanHostedFile(d.conn.QueryRowContext(ctx, query, slices.Concat(dispArgs, []any{shareId, fileId})...))
+	return item, found(err)
 }
 
 // HostedSize returns the size of a package while the share includes it.

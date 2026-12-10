@@ -1,6 +1,7 @@
 import { defPageSize, defVersionPageSize } from './pagination.ts'
 import fixtures from '../assets/demo.json' with { type: 'json' }
-import { maxPageSize, maxSelectionSize, minSearchLength } from './types.ts'
+import { maxPageSize, maxSelectionSize, minSearchLength, productVersion } from './types.ts'
+import { matchesSearch, prepareSearchQuery, searchRelevanceRank } from './searchNorm.ts'
 import { base64Url, demoStorage, randomId } from '../platform/browser.ts'
 import deviceModels from '../../../applekit/assets/device-models.json' with { type: 'json' }
 import macOsVersions from '../../../applekit/assets/macos-versions.json' with { type: 'json' }
@@ -24,12 +25,16 @@ import type {
   LibraryVersionGroup,
   LibraryVersionsRequest,
   OneTimeDrmLoginRequest,
+  PackageDetails,
   PreferencesInput,
   ProfileSummary,
   State,
   StoreCatalogItem,
+  StoreCategory,
   StoreDownloadRequest,
+  StoreFacets,
   StoreSourceInfo,
+  StoreTag,
   StoreVersionsRequest,
   VersionPageRequest,
 } from './types.ts'
@@ -104,6 +109,13 @@ export function createDemo(now: () => number = Date.now) {
       speed: 0,
       error: '',
       canManage: true,
+      canRetry: false,
+      source: 'appstore',
+      sourceStore: '',
+      bundle: `com.demo.app.${app.id}`,
+      productId: '',
+      bundleName: app.name,
+      tags: [],
     }
   })
   const state: State = {
@@ -168,6 +180,17 @@ export function createDemo(now: () => number = Date.now) {
     locale: 'en-US',
     timeZone: 'America/New_York',
   }
+  const demoMachinePrefixes = ['Orph', 'Aur', 'Sol', 'Lun', 'Th', 'Cael', 'Orion', 'Delph']
+  function demoMachineName(id: string, modelId: string): string {
+    const model = deviceModels.find((item) => item.id === modelId)
+    const family = model ? model.name.split(' (')[0].trim() : 'Mac'
+    let hash = 0
+    for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
+    const prefix = demoMachinePrefixes[hash % demoMachinePrefixes.length]
+    return `${prefix}eseum’s ${family}`
+  }
+
+  const defaultDeviceSettings = { ...settings }
   const device: DeviceProfile = {
     readOnly: false,
     models: deviceModels.map(({ id, name, minOS, maxOS }) => ({
@@ -177,10 +200,10 @@ export function createDemo(now: () => number = Date.now) {
       maxOs: maxOS,
     })),
     osVersions: macOsVersions.map(({ version }) => ({ version })),
-    settings,
-    defaults: { ...settings },
+    settings: { ...defaultDeviceSettings },
     id: '7fc8d2ea-6b49-45c3-91df-8b351e92a407',
     guid: '7FC8D2EA6B49',
+    machineName: demoMachineName('7fc8d2ea-6b49-45c3-91df-8b351e92a407', settings.model),
     clientVersion: 'Configurator 2.21',
   }
 
@@ -188,6 +211,7 @@ export function createDemo(now: () => number = Date.now) {
   let shares: Share[] = []
   const shareFiles = new Map<string, string[]>()
   const unboundIds = new Set<string>()
+  const storeDownloadedIds = new Set<string>()
   const account = state.account
   let refreshingAt: number | null = null
 
@@ -271,52 +295,99 @@ export function createDemo(now: () => number = Date.now) {
     update()
   }
 
-  function demoStoreCatalogItems(): StoreCatalogItem[] {
-    return apps.slice(0, 8).map((app, index) => ({
-      cursor: '',
-      id: `com.demo.app.${app.id}`,
-      bundleId: `com.demo.app.${app.id}`,
-      appId: app.id,
-      name: app.name,
-      artistName: 'Demo Publisher',
-      icon: catalog[index]?.icon ?? '',
-      tags:
-        index % 2 === 0
-          ? [
-              {
-                id: '00000000-0000-4000-8000-000000000001',
-                name: 'Banking RU',
-                color: 'green',
-                weight: 10,
-              },
-            ]
-          : [],
-      version: app.versions[0]?.[0] ?? '1.0',
-      build: String(100 + index),
-      minimumOs: app.versions[0]?.[1] ?? '15.0',
-      releasedAt: app.purchasedAt,
-      size: app.size ?? 10_000_000,
-      versionCount: app.versions.length,
-      inLibrary: library.some((item) => item.appId === app.id && item.status === 'done'),
-    }))
+  const demoStoreCategory: StoreCategory = {
+    id: 'utilities',
+    name: { en: 'Utilities', ru: 'Утилиты' },
+  }
+  const demoStoreTag: StoreTag = {
+    id: '00000000-0000-4000-8000-000000000001',
+    name: { en: 'Banking RU', ru: 'Банки РФ' },
+    color: 'green',
+    weight: 10,
   }
 
-  function demoStoreMatches(item: StoreCatalogItem, needle: string): boolean {
-    return [item.name, item.bundleId, item.artistName, item.appId, ...item.tags.map((t) => t.name)]
-      .join(' ')
-      .toLowerCase()
-      .includes(needle)
+  function demoStoreCatalogItems(): StoreCatalogItem[] {
+    return apps.slice(0, 8).map((app, index) => {
+      const isProduct = index === 0
+      const bundleId = `com.demo.app.${app.id}`
+      return {
+        cursor: '',
+        id: isProduct ? 'product:demo-product-1' : bundleId,
+        productId: isProduct ? 'demo-product-1' : '',
+        bundleId,
+        appId: app.id,
+        name: app.name,
+        artistName: 'Demo Publisher',
+        icon: catalog[index]?.icon ?? '',
+        country: index % 2 === 0 ? 'ru' : '',
+        categories: index % 2 === 0 ? [demoStoreCategory] : [],
+        tags: index % 2 === 0 ? [demoStoreTag] : [],
+        version: app.versions[0]?.[0] ?? '1.0',
+        build: '200',
+        minimumOs: app.versions[0]?.[1] ?? '15.0',
+        releasedAt: app.purchasedAt,
+        size: app.size ?? 10_000_000,
+        versionCount: app.versions.length,
+        inLibrary: library.some((item) => item.appId === app.id && item.status === 'done'),
+      }
+    })
+  }
+
+  function demoStoreFacets(): StoreFacets {
+    return {
+      countries: ['ru'],
+      hasNoCountry: true,
+      categories: [demoStoreCategory],
+      tags: [demoStoreTag],
+    }
+  }
+
+  function demoStoreMatches(
+    item: StoreCatalogItem,
+    needle: string,
+    countries: string[] = [],
+    categories: string[] = [],
+    tags: string[] = [],
+  ): boolean {
+    if (
+      [...needle].length >= minSearchLength &&
+      !matchesSearch(
+        [
+          item.name,
+          item.bundleId,
+          item.artistName,
+          item.appId,
+          ...item.categories.flatMap((c) => Object.values(c.name)),
+          ...item.tags.flatMap((t) => Object.values(t.name)),
+        ],
+        needle,
+      )
+    ) {
+      return false
+    }
+    if (countries.length) {
+      const has = item.country ? countries.includes(item.country) : countries.includes('none')
+      if (!has) return false
+    }
+    if (categories.length && !item.categories.some((c) => categories.includes(c.id))) {
+      return false
+    }
+    if (tags.length && !item.tags.some((t) => tags.includes(t.id))) {
+      return false
+    }
+    return true
   }
 
   function selectDemoStoreBundleIds(selection: Selection): string[] {
-    const needle = (selection.filter?.query ?? '').trim().toLowerCase()
+    const f = selection.filter
+    const needle = (f?.query ?? '').trim()
     return demoStoreCatalogItems()
       .filter((item) =>
-        selection.filter
-          ? [...needle].length < minSearchLength || demoStoreMatches(item, needle)
-          : selection.ids.includes(item.bundleId),
+        f
+          ? demoStoreMatches(item, needle, f.countries ?? [], f.categories ?? [], f.tags ?? [])
+          : selection.ids.includes(item.id),
       )
-      .map((item) => item.bundleId)
+      .map((item) => item.id)
   }
 
   function reschedule() {
@@ -347,6 +418,11 @@ export function createDemo(now: () => number = Date.now) {
       .sort(compareDemoVersions)
       .map((item) => ({
         id: item.id,
+        name: item.bundleName || item.name,
+        bundle: item.bundle,
+        icon: item.icon,
+        source: item.source,
+        sourceStore: item.sourceStore,
         version: item.version,
         minimumOs: item.minimumOs,
         releasedAt: item.releasedAt,
@@ -394,29 +470,33 @@ export function createDemo(now: () => number = Date.now) {
   }
 
   function matchingShares(query = '') {
-    const text = query.toLocaleLowerCase()
-    return shares.filter(
-      (share) =>
-        !text ||
-        share.owner.toLocaleLowerCase().includes(text) ||
-        (shareFiles.get(share.id) ?? []).some((id) =>
-          library
-            .find((file) => file.id === id)
-            ?.name.toLocaleLowerCase()
-            .includes(text),
-        ),
+    const trimmed = query.trim()
+    if (!trimmed) return shares
+    const prepared = prepareSearchQuery(trimmed)
+    return shares.filter((share) =>
+      matchesSearch(
+        [
+          share.owner,
+          ...(shareFiles.get(share.id) ?? []).map(
+            (id) => library.find((file) => file.id === id)?.name ?? '',
+          ),
+        ],
+        prepared,
+      ),
     )
   }
 
   function newIdentity() {
     device.id = randomId()
     device.guid = device.id.replaceAll('-', '').slice(0, 12).toUpperCase()
+    device.machineName = demoMachineName(device.id, device.settings.model)
     state.account = null
   }
 
   function applyDevice(value: DeviceSettings) {
     if (device.settings.model !== value.model) newIdentity()
     device.settings = { ...value }
+    device.machineName = demoMachineName(device.id, device.settings.model)
   }
 
   function versionsFor(app: (typeof apps)[number]) {
@@ -443,10 +523,11 @@ export function createDemo(now: () => number = Date.now) {
     query: string,
     delisted = false,
   ) {
-    const q = query.trim().toLocaleLowerCase()
+    const trimmed = query.trim()
+    const prepared = trimmed ? prepareSearchQuery(trimmed) : null
     return items.filter(
       (app) =>
-        (!q || app.name.toLocaleLowerCase().includes(q)) &&
+        (!prepared || matchesSearch([app.name, 'appId' in app ? app.appId : app.id], prepared)) &&
         (!delisted || ('delisted' in app && app.delisted)),
     )
   }
@@ -519,6 +600,14 @@ export function createDemo(now: () => number = Date.now) {
         state.shareCount = shares.length
         return json(state)
       }
+      case 'GET /update': {
+        return json({
+          available: false,
+          currentVersion: productVersion,
+          latestVersion: '',
+          publishedAt: '',
+        })
+      }
       case 'GET /shares': {
         const items = matchingShares(params.get('q') ?? '')
         const key = (params.get('sort') || 'createdAt') as keyof Share
@@ -571,6 +660,7 @@ export function createDemo(now: () => number = Date.now) {
             homepage: 'https://github.com/hyperion-cs/appleseum-store',
             releaseId: 'demo-release',
             syncedAt: timestamp(),
+            draft: false,
             syncing: false,
             error: '',
             appCount: Math.min(8, apps.length),
@@ -579,25 +669,53 @@ export function createDemo(now: () => number = Date.now) {
         return json({ stores, defStore: 'hyperion-cs/appleseum-store' })
       }
       case 'GET /store/catalog': {
-        const needle = (params.get('q') ?? '').trim().toLowerCase()
-        const items = demoStoreCatalogItems().filter(
-          (item) => [...needle].length < minSearchLength || demoStoreMatches(item, needle),
+        const needle = (params.get('q') ?? '').trim()
+        const splitCsv = (name: string) =>
+          (params.get(name) ?? '')
+            .split(',')
+            .map((v) => v.trim())
+            .filter(Boolean)
+        const countries = splitCsv('countries')
+        const categories = splitCsv('categories')
+        const tags = splitCsv('tags')
+        const items = demoStoreCatalogItems().filter((item) =>
+          demoStoreMatches(item, needle, countries, categories, tags),
         )
         const sortKey = params.get('sort') || 'name'
-        return json(
-          page(items, params, (item) =>
-            sortKey === 'status' ? Number(item.inLibrary) : item[sortKey as keyof StoreCatalogItem],
-          ),
-        )
+        if (sortKey === 'relevance' && needle) {
+          return json({
+            ...page(items, params, (item) => {
+              const rank = searchRelevanceRank(
+                item.name,
+                [],
+                [
+                  item.bundleId,
+                  item.artistName,
+                  item.appId,
+                  ...item.categories.flatMap((c) => Object.values(c.name)),
+                  ...item.tags.flatMap((t) => Object.values(t.name)),
+                ],
+                needle,
+              )
+              return `${String(rank).padStart(2, '0')}:${item.name.toLowerCase()}`
+            }),
+            facets: demoStoreFacets(),
+          })
+        }
+        const effectiveSort = sortKey === 'relevance' ? 'name' : sortKey
+        return json({
+          ...page(items, params, (item) => item[effectiveSort as keyof StoreCatalogItem]),
+          facets: demoStoreFacets(),
+        })
       }
       case 'GET /store-admin/library': {
-        const needle = (params.get('q') ?? '').trim().toLowerCase()
+        const needle = (params.get('q') ?? '').trim()
         const items = library
           .filter(
             (item) =>
               item.status === 'done' &&
               ([...needle].length < minSearchLength ||
-                [item.name, item.appId, item.version].join(' ').toLowerCase().includes(needle)),
+                matchesSearch([item.name, item.appId, item.version], needle)),
           )
           .sort(
             (a, b) =>
@@ -664,7 +782,13 @@ export function createDemo(now: () => number = Date.now) {
           const key = groupKeyFor(target)
           if (seen.has(key)) continue
           seen.add(key)
-          groups.push({ id, name: target.name, icon: target.icon, versions: versionsForGroup(key) })
+          groups.push({
+            id,
+            productId: target.productId,
+            name: target.name,
+            icon: target.icon,
+            versions: versionsForGroup(key),
+          })
         }
         return json({ groups })
       }
@@ -699,6 +823,13 @@ export function createDemo(now: () => number = Date.now) {
             name: app.name,
             icon: app.icon,
             canManage: true,
+            canRetry: false,
+            source: 'appstore',
+            sourceStore: '',
+            bundle: `com.demo.app.${app.id}`,
+            productId: '',
+            bundleName: app.name,
+            tags: [],
             status: 'queued',
             received: 0,
             total: app.size!,
@@ -776,6 +907,8 @@ export function createDemo(now: () => number = Date.now) {
               id: file.id,
               name: file.name,
               icon: file.icon,
+              productId: file.productId,
+              bundleName: file.bundleName,
               canManage: file.canManage,
               fairPlay: isUnbound ? 'portable' : 'bound',
               sinfUserHex: isUnbound ? '' : currentUserHex,
@@ -786,6 +919,11 @@ export function createDemo(now: () => number = Date.now) {
               signature: 'ok',
               codeSignStatus: 'apple_app_store',
               codeSignIntegrity: 'valid',
+              hasProvisioningProfile: false,
+              profileType: '',
+              profileDeviceCount: 0,
+              profileExpired: false,
+              certExpired: false,
             }
           }),
           keys: drmKeys.map((item) => ({
@@ -827,7 +965,7 @@ export function createDemo(now: () => number = Date.now) {
           return failure('sharing_duplicate', 409)
         if (shares.length >= 8) return failure('sharing_limit', 409)
         const key = randomId()
-        const share = {
+        const share: Share = {
           cursor: '',
           owner: state.account?.email ?? '',
           targetAccount,
@@ -837,6 +975,17 @@ export function createDemo(now: () => number = Date.now) {
           count: selected.length,
           icon: selected[0].icon,
           url: 'about:blank#' + key,
+          items: selected.map((file) => ({
+            id: file.id,
+            name: file.name,
+            icon: file.icon,
+            productId: file.productId,
+            bundleName: file.bundleName,
+            bundleIcon: file.icon,
+            version: file.version,
+            minimumOs: file.minimumOs,
+            releasedAt: file.releasedAt,
+          })),
         }
         shareFiles.set(key, ids)
         shares.push(share)
@@ -853,6 +1002,7 @@ export function createDemo(now: () => number = Date.now) {
           homepage: 'https://github.com/hyperion-cs/appleseum-store',
           releaseId: 'demo-release',
           syncedAt: timestamp(),
+          draft: false,
           syncing: false,
           error: '',
           appCount: Math.min(8, apps.length),
@@ -860,55 +1010,99 @@ export function createDemo(now: () => number = Date.now) {
       }
       case 'POST /store/versions': {
         const value = body as StoreVersionsRequest
-        const catalogByBundle = new Map(
-          demoStoreCatalogItems().map((item) => [item.bundleId, item]),
-        )
+        const items = demoStoreCatalogItems()
+        const catalogById = new Map(items.map((item) => [item.id, item]))
         const selected = apps
           .slice(0, 8)
-          .filter((app) => value.ids.includes(`com.demo.app.${app.id}`))
+          .map((app, index) => ({ app, entry: items[index]! }))
+          .filter(
+            ({ app, entry }) =>
+              value.ids.includes(entry.id) || value.ids.includes(`com.demo.app.${app.id}`),
+          )
+        if (!selected.length) return failure('not_found', 404)
         return json({
-          apps: selected.map((app) => {
+          apps: selected.map(({ app, entry }) => {
             const bundleId = `com.demo.app.${app.id}`
-            const entry = catalogByBundle.get(bundleId)
+            const isProduct = entry.productId !== ''
             return {
+              id: entry.id,
+              productId: entry.productId,
               bundleId,
               appId: app.id,
               name: app.name,
-              artistName: entry?.artistName ?? 'Demo Publisher',
+              artistName: entry.artistName || 'Demo Publisher',
               developerUrl: 'https://example.com/developer/demo',
-              icon: entry?.icon ?? '',
-              tags: entry?.tags ?? [],
+              icon: catalogById.get(entry.id)?.icon ?? '',
+              country: entry.country,
+              categories: entry.categories,
+              tags: entry.tags,
               aliases: [],
-              versions: app.versions.map(([ver, minOs], idx) => ({
-                version: ver,
-                build: String(200 - idx),
-                minimumOs: minOs,
-                releasedAt: app.purchasedAt,
-                cdHash: `${app.id}-${ver}`,
-                sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-                filePath: `demo/${app.id}-${ver}.ipa`,
-                size: app.size ?? 10_000_000,
-                inLibrary: library.some(
-                  (item) => item.appId === app.id && item.version === ver && item.status === 'done',
-                ),
-                latest: idx === 0,
-              })),
+              versions: app.versions.map(([ver, minOs], idx) => {
+                const verBundleId = isProduct && idx % 2 === 1 ? `${bundleId}.mimic` : bundleId
+                const verBundleName = isProduct && idx % 2 === 1 ? `${app.name} Lite` : app.name
+                return {
+                  bundleId: verBundleId,
+                  bundleName: verBundleName,
+                  developerName: entry.artistName || 'Demo Publisher',
+                  developerUrl: 'https://example.com/developer/demo',
+                  appId: app.id,
+                  icon: entry.icon,
+                  tags: [],
+                  version: ver,
+                  build: String(200 - idx),
+                  minimumOs: minOs,
+                  releasedAt: app.purchasedAt,
+                  cdHash: `${app.id}-${ver}`,
+                  sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+                  filePath: `demo/${app.id}-${ver}.ipa`,
+                  size: app.size ?? 10_000_000,
+                  inLibrary: library.some(
+                    (item) =>
+                      item.appId === app.id && item.version === ver && item.status === 'done',
+                  ),
+                  latest: idx === 0,
+                }
+              }),
             }
           }),
         })
       }
       case 'POST /store/downloads': {
         const value = body as StoreDownloadRequest
-        const bundleIds = selectDemoStoreBundleIds(value.selection)
+        const itemIds = selectDemoStoreBundleIds(value.selection)
+        if (!itemIds.length) return failure('not_found', 404)
+        const catalogItems = demoStoreCatalogItems()
         const selected = apps
           .slice(0, 8)
-          .filter((app) => bundleIds.includes(`com.demo.app.${app.id}`))
-        for (const app of selected) {
-          const bundleId = `com.demo.app.${app.id}`
-          const picked = value.versions?.find((v) => v.bundleId === bundleId)
-          const [ver, minOs] =
-            (picked && app.versions.find(([v]) => `${app.id}-${v}` === picked.cdHash)) ||
-            app.versions[0]!
+          .map((app, index) => ({ app, entry: catalogItems[index]!, isProduct: index === 0 }))
+          .filter(({ entry }) => itemIds.includes(entry.id))
+        if (!selected.length) return failure('not_found', 404)
+        const queued: LibraryItem[] = []
+        for (const { app, entry, isProduct } of selected) {
+          const baseBundleId = `com.demo.app.${app.id}`
+          const picked = value.versions?.find(
+            (v) =>
+              v.itemId === entry.id ||
+              v.bundleId === baseBundleId ||
+              (isProduct && v.bundleId === `${baseBundleId}.mimic`),
+          )
+          let chosenVer = app.versions[0]!
+          if (picked) {
+            const matched = app.versions.find(([v], idx) => {
+              const verBundleId =
+                isProduct && idx % 2 === 1 ? `${baseBundleId}.mimic` : baseBundleId
+              return (
+                `${app.id}-${v}` === picked.cdHash &&
+                (!picked.bundleId || picked.bundleId === verBundleId)
+              )
+            })
+            if (!matched) return failure('invalid_request', 400)
+            chosenVer = matched
+          }
+          const pickedIdx = Math.max(0, app.versions.indexOf(chosenVer))
+          const verBundleId =
+            isProduct && pickedIdx % 2 === 1 ? `${baseBundleId}.mimic` : baseBundleId
+          const [ver, minOs] = chosenVer
           const duplicate = library.some(
             (item) =>
               item.appId === app.id &&
@@ -919,17 +1113,26 @@ export function createDemo(now: () => number = Date.now) {
                 item.status === 'preparing'),
           )
           if (duplicate) continue
-          enqueue({
+          const fileSize = app.size ?? 10_000_000
+          const libId = randomId()
+          queued.push({
             cursor: '',
-            id: randomId(),
+            id: libId,
             appId: app.id,
             name: app.name,
-            icon: catalog.find((item) => item.id === app.id)!.icon,
+            icon: catalog.find((item) => item.id === app.id)?.icon ?? '',
             canManage: true,
+            canRetry: false,
+            source: 'store',
+            sourceStore: 'hyperion-cs/appleseum-store',
+            bundle: verBundleId,
+            productId: entry.productId,
+            bundleName: isProduct && pickedIdx % 2 === 1 ? `${app.name} Lite` : app.name,
+            tags: entry.tags,
             status: 'queued',
             received: 0,
-            total: app.size!,
-            size: app.size!,
+            total: fileSize,
+            size: fileSize,
             speed: 0,
             error: '',
             version: ver,
@@ -938,6 +1141,10 @@ export function createDemo(now: () => number = Date.now) {
             versionCount: 1,
             createdAt: timestamp(),
           })
+        }
+        for (const item of queued) {
+          storeDownloadedIds.add(item.id)
+          enqueue(item)
         }
         return empty(202)
       }
@@ -1054,11 +1261,8 @@ export function createDemo(now: () => number = Date.now) {
         applyDevice(value)
         return json(device)
       }
-      case 'POST /admin/device/defaults': {
-        applyDevice(device.defaults)
-        return json(device)
-      }
       case 'POST /admin/device/reset': {
+        device.settings = { ...defaultDeviceSettings }
         newIdentity()
         return json(device)
       }
@@ -1113,18 +1317,34 @@ export function createDemo(now: () => number = Date.now) {
       drmKeys = drmKeys.filter((item) => item.dsid !== dsid)
       return drmKeys.length === prev ? failure('not_found', 404) : empty()
     }
-    function demoPackageDetails(item: LibraryItem, isUnbound: boolean) {
+    function demoPackageDetails(item: LibraryItem, isUnbound: boolean): PackageDetails {
       const currentKey = drmKeys.find((k) => k.dsid === state.account?.id) ?? drmKeys[0] ?? null
       const userHex = currentKey?.userHex ?? '12345678'
+      const fromStore = storeDownloadedIds.has(item.id)
+      const storeEntry = fromStore
+        ? demoStoreCatalogItems().find(
+            (entry) =>
+              (item.productId && entry.productId === item.productId) ||
+              entry.bundleId === item.bundle ||
+              item.bundle.startsWith(entry.bundleId + '.'),
+          )
+        : undefined
       return {
         id: item.id,
         appId: item.appId,
         name: item.name,
-        bundle: 'com.example.demo',
-        developer: 'Demo Developer',
-        developerUrl: '',
-        source: 'appstore' as const,
-        sourceStore: '',
+        bundle: item.bundle || 'com.example.demo',
+        developer: storeEntry?.artistName || 'Demo Developer',
+        developerUrl: fromStore ? 'https://example.com/developer/demo' : '',
+        source: fromStore ? ('store' as const) : ('appstore' as const),
+        sourceStore: fromStore ? 'hyperion-cs/appleseum-store' : '',
+        productId: item.productId,
+        productName: item.productId ? item.name : '',
+        productIcon: item.productId ? item.icon : '',
+        country: storeEntry?.country ?? '',
+        categories: storeEntry?.categories ?? [],
+        tags: item.tags,
+        bundleTags: fromStore && item.productId ? [demoStoreTag] : [],
         version: item.version,
         minimumOs: item.minimumOs,
         releasedAt: item.releasedAt || '2026-10-01T12:00:00Z',
@@ -1135,12 +1355,19 @@ export function createDemo(now: () => number = Date.now) {
         codeSign: {
           status: 'apple_app_store',
           integrity: 'valid',
+          signature: 'ok',
           signer: 'Apple iPhone OS Application Signing',
           issuer: 'Apple iPhone Certification Authority',
           teamId: 'TEAM123456',
           identifier: 'com.example.demo',
           hasCodeResources: true,
           hasProvisioningProfile: false,
+          profileType: '',
+          profileDeviceCount: 0,
+          profileExpiresAt: '',
+          profileExpired: false,
+          certExpiresAt: '',
+          certExpired: false,
           hasPreEncryptHashes: true,
         },
         fairPlay: isUnbound
@@ -1248,6 +1475,13 @@ export function createDemo(now: () => number = Date.now) {
       name,
       icon: catalog[0].icon,
       canManage: true,
+      canRetry: false,
+      source: 'import',
+      sourceStore: '',
+      bundle: 'com.example.import',
+      productId: '',
+      bundleName: name,
+      tags: [],
       status: 'downloading',
       received: 0,
       total: file.size,

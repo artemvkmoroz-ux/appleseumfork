@@ -83,7 +83,15 @@ export async function fakeApi(
   downloaded = false,
   admin = false,
   purchaseRejected = false,
+  catalogSection: 'appstore' | 'store' | null = 'appstore',
 ) {
+  if (catalogSection !== null) {
+    await page.addInitScript((sec) => {
+      if (localStorage.getItem('appleseum.catalogSection') === null) {
+        localStorage.setItem('appleseum.catalogSection', sec)
+      }
+    }, catalogSection)
+  }
   const apps = catalog.map((app) => ({ ...app, inLibrary: downloaded && app.id === '1001' }))
   let preferences = { language: 'ru', theme: 'dark', revision: 1 }
   let catalogCached = true
@@ -242,11 +250,11 @@ export async function fakeApi(
         json: {
           readOnly: false,
           settings: { ...devicePlatform, ...settings },
-          defaults: { ...devicePlatform, ...settings },
           models: deviceModels,
           osVersions: deviceVersions,
           id: '00000000-0000-4000-8000-000000000001',
           guid: '000000000000',
+          machineName: 'Orpheseum’s MacBook Pro',
           clientVersion: 'fixture',
         },
       })
@@ -348,12 +356,19 @@ export async function fakeApi(
           codeSign: {
             status: 'apple_app_store',
             integrity: 'valid',
+            signature: 'ok',
             signer: 'Apple iPhone OS Application Signing',
             issuer: 'Apple iPhone Certification Authority',
             teamId: 'TEAM123456',
             identifier: 'com.example.app',
             hasCodeResources: true,
             hasProvisioningProfile: false,
+            profileType: '',
+            profileDeviceCount: 0,
+            profileExpiresAt: '',
+            profileExpired: false,
+            certExpiresAt: '',
+            certExpired: false,
             hasPreEncryptHashes: true,
           },
           fairPlay: {
@@ -399,12 +414,19 @@ export async function fakeApi(
           codeSign: {
             status: 'apple_app_store',
             integrity: 'valid',
+            signature: 'ok',
             signer: 'Apple iPhone OS Application Signing',
             issuer: 'Apple iPhone Certification Authority',
             teamId: 'TEAM123456',
             identifier: 'com.example.app',
             hasCodeResources: true,
             hasProvisioningProfile: false,
+            profileType: '',
+            profileDeviceCount: 0,
+            profileExpiresAt: '',
+            profileExpired: false,
+            certExpiresAt: '',
+            certExpired: false,
             hasPreEncryptHashes: true,
           },
           fairPlay: {
@@ -518,6 +540,11 @@ export async function fakeApi(
               signature: 'ok',
               codeSignStatus: 'apple_app_store',
               codeSignIntegrity: 'valid',
+              hasProvisioningProfile: false,
+              profileType: '',
+              profileDeviceCount: 0,
+              profileExpired: false,
+              certExpired: false,
             },
           ],
           keys: drmKeys,
@@ -593,6 +620,7 @@ export async function fakeApi(
               homepage: '',
               releaseId: 'r1',
               syncedAt: '2026-10-25T10:00:00Z',
+              draft: false,
               syncing: false,
               error: '',
               appCount: 0,
@@ -604,7 +632,15 @@ export async function fakeApi(
       return
     }
     if (path === '/api/store/catalog') {
-      await route.fulfill({ json: { items: [], total: 0, next: false, previous: false } })
+      await route.fulfill({
+        json: {
+          items: [],
+          total: 0,
+          next: false,
+          previous: false,
+          facets: { countries: [], hasNoCountry: false, categories: [], tags: [] },
+        },
+      })
       return
     }
     if (path === '/api/store/selection') {

@@ -16,7 +16,6 @@ test('local settings stay editable after sign-in and confirm identity changes', 
     const body = method === 'PUT' ? JSON.parse(input!.body as string) : settings
     return Response.json({
       settings: { ...body },
-      defaults: { ...settings },
       models: [],
       osVersions: [],
     })
@@ -48,16 +47,23 @@ test('local settings stay editable after sign-in and confirm identity changes', 
   state.value.auth.state = 'ready'
   assert.equal(device.locked.value, false)
   device.form.value!.timeZone = 'Europe/London'
-  device.requestUpdate('save')
+  device.requestUpdate()
   await setImmediate()
   assert.deepEqual(calls, ['GET', 'PUT', 'PUT'])
   assert.equal(changes, 2)
   device.form.value!.model = 'another-fixture'
-  device.requestUpdate('save')
+  device.requestUpdate()
   assert.equal(device.confirming.value, 'save')
   assert.deepEqual(calls, ['GET', 'PUT', 'PUT'])
   device.confirming.value = ''
   assert.deepEqual(calls, ['GET', 'PUT', 'PUT'])
   await device.update('save')
   assert.equal(changes, 3)
+  device.confirm('reset')
+  assert.equal(device.confirming.value, 'reset')
+  await device.update('reset')
+  assert.equal(calls.at(-1), 'POST')
+  assert.equal(device.confirming.value, '')
+  assert.deepEqual(device.form.value, settings)
+  assert.equal(changes, 4)
 })

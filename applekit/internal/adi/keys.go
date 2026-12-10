@@ -95,19 +95,27 @@ func encryptProvisioningStream(input [32]byte) (out [32]byte) {
 	return
 }
 
-// The second prefix hash permutes and repeats the first 32-byte digest.
 func deriveSoftwareStream(data [32]byte) (stream [16]byte, prefix [64]byte) {
+	return deriveStream(data, idmsDigest)
+}
+
+func deriveAmdStream(data [32]byte) (stream [16]byte, prefix [64]byte) {
+	return deriveStream(data, amdDigest)
+}
+
+// The second prefix hash permutes and repeats the first 32-byte digest.
+func deriveStream(data [32]byte, digest func([]byte) [32]byte) (stream [16]byte, prefix [64]byte) {
 	softwareStreamCipher.Decrypt(data[:], data[:])
 	for i := range stream {
 		stream[i] = data[2*i+1]
 	}
-	first := idmsDigest(data[:])
+	first := digest(data[:])
 	var mixed [64]byte
 	for i := range first {
 		mixed[i] = first[(5*i+7)%32] ^ (first[(5*i*i+9)%32] + 42)
 	}
 	copy(mixed[32:], mixed[:32])
-	second := idmsDigest(mixed[:])
+	second := digest(mixed[:])
 	copy(prefix[:32], first[:])
 	copy(prefix[32:], second[:])
 	return

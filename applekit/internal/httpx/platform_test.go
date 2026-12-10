@@ -18,8 +18,23 @@ func TestPlatformMetadataIsLocalToItsRequestContext(t *testing.T) {
 	if UserAgentFor(context.Background()) != DefConfiguratorUserAgent || Accounts.UserAgent() != DefAccountsUserAgent {
 		t.Fatal("global client identity changed")
 	}
-	if p.UserAgent(AuthKit) != DefAuthKitUserAgent {
-		t.Fatal("AuthKit protocol agent changed")
+	if got := p.UserAgent(AuthKit); got != "akd/1.0 CFNetwork/3860.600.21 Darwin/24.6.0" {
+		t.Fatalf("AuthKit protocol agent = %q", got)
+	}
+	for build, wantDarwin := range map[string]string{
+		"":       "25.5.0",
+		"25F71":  "25.5.0",
+		"25G83":  "25.6.0",
+		"26A434": "26.0.0",
+		"26B123": "26.1.0",
+	} {
+		pl := Platform{Model: "MacBookPro18,1", Version: "26.5", Build: build}
+		if got := pl.DarwinVersion(); got != wantDarwin {
+			t.Fatalf("DarwinVersion(%q) = %q, want %q", build, got, wantDarwin)
+		}
+	}
+	if got := (Platform{}).UserAgent(AuthKit); got != DefAuthKitUserAgent {
+		t.Fatalf("default AuthKit UA = %q, want %q", got, DefAuthKitUserAgent)
 	}
 	for _, invalid := range []Platform{{Model: "MacBookAir9,1\r\nX: 1"}, {Version: "15.7; injected"}, {Build: "24G222>"}} {
 		if invalid.Validate() == nil {

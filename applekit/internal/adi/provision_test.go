@@ -19,7 +19,7 @@ func TestSyntheticProvisioning(t *testing.T) {
 			if name == "idms" {
 				env = -2
 			}
-			cpim, session, err := executeProvisioningStart(env, p.Spim, d.Uuid, time.Unix(d.Time, 0))
+			cpim, session, err := executeProvisioningStartDeterministic(env, p.Spim, d.Uuid, time.Unix(d.Time, 0))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +66,7 @@ func TestProvisioningRejectsMalformedMessages(t *testing.T) {
 	if _, err := BeginIdms([16]byte{}, d.Idms.Spim, time.Unix(d.Time, 0)); err == nil {
 		t.Fatal("empty UUID")
 	}
-	_, session, err := executeProvisioningStart(-2, d.Idms.Spim, d.Uuid, at)
+	_, session, err := executeProvisioningStartDeterministic(-2, d.Idms.Spim, d.Uuid, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +108,90 @@ func TestProvisioningRejectsMalformedMessages(t *testing.T) {
 		if _, err := decodeProvisioningEnd(session, ptm, trustKey); err == nil {
 			t.Fatal("invalid PTM length")
 		}
+	}
+}
+
+func synthesizeProvisioningPtm(t *testing.T, session provisioningSession, templatePtm, trustKey []byte) []byte {
+	t.Helper()
+	keySize := len(templatePtm) - provisioningPtmOverhead
+	cipherSize := keySize + 48
+	block, err := aes.NewCipher(session.contextKey[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payloadKey [16]byte
+	block.Encrypt(payloadKey[:], trustKey)
+	provisioningContextImportCipher.Encrypt(payloadKey[:], payloadKey[:])
+	payloadCipher, err := aes.NewCipher(payloadKey[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptm := bytes.Clone(templatePtm)
+	plain := make([]byte, cipherSize)
+	cipher.NewCBCDecrypter(payloadCipher, ptm[4:20]).CryptBlocks(plain, ptm[24:24+cipherSize])
+	copy(plain[8+keySize:40+keySize], session.nonce[:])
+	binary.BigEndian.PutUint32(plain[40+keySize:], uint32(session.unixSecond))
+	cipher.NewCBCEncrypter(payloadCipher, ptm[4:20]).CryptBlocks(ptm[24:24+cipherSize], plain)
+	clear(plain)
+	sum := syncChecksum(ptm[4 : 28+cipherSize])
+	copy(ptm[28+cipherSize:48+cipherSize], sum[:])
+	return ptm
+}
+
+func TestProvisioningRandomizesEntropyAndCompletesRoundTrip(t *testing.T) {
+	d := testfixture.Load(t)
+	at := time.Unix(d.Time, 0)
+	for name, tc := range map[string]struct {
+		env int64
+		p   testfixture.Provision
+	}{
+		"idms": {-2, d.Idms},
+		"amd":  {-1, d.Amd},
+	} {
+		t.Run(name, func(t *testing.T) {
+			firstCpim, firstSession, err := executeProvisioningStart(tc.env, tc.p.Spim, d.Uuid, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			secondCpim, secondSession, err := executeProvisioningStart(tc.env, tc.p.Spim, d.Uuid, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Equal(firstCpim, secondCpim) || bytes.Equal(firstCpim, tc.p.Cpim) {
+				t.Fatal("CPIM reused deterministic entropy")
+			}
+			if bytes.Equal(firstCpim[4:20], secondCpim[4:20]) {
+				t.Fatal("CPIM IV was not randomized")
+			}
+			if bytes.Equal(firstSession.nonce[:], secondSession.nonce[:]) ||
+				bytes.Equal(firstSession.stream[:], secondSession.stream[:]) ||
+				bytes.Equal(firstSession.mid[20:], secondSession.mid[20:]) {
+				t.Fatal("provisioning session reused random fields")
+			}
+			if !bytes.Equal(firstSession.mid[:20], tc.p.Mid[:20]) {
+				t.Fatal("deterministic MID prefix changed")
+			}
+			for _, field := range [][]byte{firstCpim[4:20], firstSession.nonce[:], firstSession.mid[20:]} {
+				if bytes.IndexByte(field, 0) >= 0 {
+					t.Fatal("random provisioning field contained zero byte")
+				}
+			}
+			ptm := synthesizeProvisioningPtm(t, firstSession, tc.p.Ptm, tc.p.TrustKey)
+			plain, err := decodeProvisioningEnd(firstSession, ptm, [16]byte(tc.p.TrustKey))
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := firstSession.encodeRecord(plain[4 : 4+len(ptm)-provisioningPtmOverhead])
+			clear(plain)
+			parsed, err := parseOtpRecord(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mid, otp, err := parsed.headers(at)
+			if err != nil || !bytes.Equal(mid, firstSession.mid[:]) || len(otp) == 0 {
+				t.Fatal("randomized provisioning failed to produce valid OTP headers", err)
+			}
+		})
 	}
 }
 

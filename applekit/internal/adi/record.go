@@ -94,7 +94,7 @@ func newOtpRecord(raw []byte, accountId int64, mid, keyData, streamData []byte) 
 	var otp otpGenerator
 	switch {
 	case accountId == -1 && len(keyData) == 272:
-		otp = newAmdOtp([272]byte(keyData))
+		otp = newAmdOtp([272]byte(keyData), [32]byte(streamData))
 	case accountId == -2 && len(keyData) == 400:
 		otp = newIdmsOtp([400]byte(keyData), [32]byte(streamData))
 	default:

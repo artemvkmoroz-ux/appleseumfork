@@ -33,9 +33,9 @@ type DeviceProfile struct {
 	Models        []DeviceModel  `json:"models"`
 	OsVersions    []MacOsVersion `json:"osVersions"`
 	Settings      DeviceSettings `json:"settings"`
-	Defaults      DeviceSettings `json:"defaults"`
 	Id            string         `json:"id"`
 	Guid          string         `json:"guid"`
+	MachineName   string         `json:"machineName"`
 	ClientVersion string         `json:"clientVersion"`
 }
 

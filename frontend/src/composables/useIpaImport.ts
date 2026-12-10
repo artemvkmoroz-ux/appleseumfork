@@ -41,6 +41,13 @@ export function useIpaImport(reconcile: (id: string, completed: boolean) => Prom
         size: file.size,
         createdAt: new Date().toISOString(),
         canManage: true,
+        canRetry: false,
+        source: 'import',
+        sourceStore: '',
+        bundle: '',
+        productId: '',
+        bundleName: file.name,
+        tags: [],
         icon: '',
       }
       await uploadIpa(

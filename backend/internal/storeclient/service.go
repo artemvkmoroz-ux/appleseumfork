@@ -2,7 +2,6 @@
 package storeclient
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,6 +18,7 @@ import (
 
 	"appleseum/backend/internal/db"
 	"appleseum/backend/internal/fault"
+	"appleseum/backend/internal/fsutil"
 	"appleseum/backend/internal/library"
 	"appleseum/backend/internal/rawlog"
 	"appleseum/backend/internal/storeindex"
@@ -26,37 +26,51 @@ import (
 )
 
 const (
-	defStoreIndexUrl     = "https://github.com/hyperion-cs/appleseum-store/releases/latest/download/index.zip"
-	storesCacheDirName   = "stores"
-	indexCacheFilename   = "index.yaml"
-	metaCacheFilename    = "meta.json"
-	iconsCacheDirName    = "icons"
-	storeUserAgent       = "Appleseum-StoreClient"
-	maxRedirects         = 10
-	maxIndexZipBytes     = 16_777_216
-	maxIconsZipBytes     = 67_108_864
-	syncMetaTimeout      = 30 * time.Second
-	syncTtl              = 15 * time.Minute
+	defStoreIndexUrl    = "https://github.com/hyperion-cs/appleseum-store/releases/latest/download/index.v2.zip"
+	storesCacheDirName  = "stores"
+	indexCacheFilename  = "index.v2.yaml"
+	metaCacheFilename   = "meta.json"
+	iconsCacheDirName   = "icons"
+	storeUserAgent      = "Appleseum-StoreClient"
+	maxRedirects        = 10
+	maxIndexZipBytes    = 16_777_216
+	maxIconsZipBytes    = 67_108_864
+	syncMetaTimeout     = 30 * time.Second
+	syncTtl             = 30 * time.Minute
+	bgSyncRetryInterval = 30 * time.Second
 )
 
 var errHttpNotFound = errors.New("storeclient: http 404")
 
+// LocalSnapshot provides an in-process store index snapshot and local icons directory (e.g. a local draft preview).
+type LocalSnapshot struct {
+	Index    *storeindex.Index
+	IconsDir string
+	SyncedAt time.Time
+	Revision string
+}
+
 // StoreConfig describes one configured appleseum-store repository source.
 type StoreConfig struct {
-	Id          string
-	Name        string
-	Description string
-	Homepage    string
-	IndexUrl    string
+	Id            string
+	Name          string
+	Description   string
+	Homepage      string
+	IndexUrl      string
+	Draft         bool
+	LocalSnapshot func(ctx context.Context) (LocalSnapshot, error)
 }
 
 // Config configures the store client and background downloader.
 type Config struct {
-	DataDir    string
-	Stores     []StoreConfig
-	HttpClient *http.Client
-	Now        func() time.Time
-	Report     func(string, error)
+	DataDir       string
+	Public        bool
+	SharedLibrary bool
+	Stores        []StoreConfig
+	HttpClient    *http.Client
+	Now           func() time.Time
+	Report        func(string, error)
+	SyncInterval  time.Duration
 }
 
 type storeMetaCache struct {
@@ -71,21 +85,30 @@ type storeEntry struct {
 	mu              sync.RWMutex
 	syncMu          sync.Mutex
 	index           *storeindex.Index
-	tagById         map[string]storeindex.Tag
+	catalog         *catalogCache
 	meta            storeMetaCache
 	syncedAt        time.Time
+	lastBgAttempt   time.Time
 	syncing         bool
 	bgSyncScheduled bool
 	lastErr         fault.Code
+	localRev        string
+	localIndex      *storeindex.Index
+	localCatalog    *catalogCache
+	localIconsDir   string
+	projectedRev    string
 }
 
 // Service manages cached store indexes, icons, and the store download worker pool.
 type Service struct {
-	db     *db.Db
-	lib    *library.Service
-	http   *http.Client
-	now    func() time.Time
-	report func(string, error)
+	db            *db.Db
+	lib           *library.Service
+	http          *http.Client
+	now           func() time.Time
+	report        func(string, error)
+	syncInterval  time.Duration
+	public        bool
+	sharedLibrary bool
 
 	defStoreId string
 	order      []string
@@ -95,6 +118,17 @@ type Service struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	wake   chan struct{}
+}
+
+// DefSourceConfig returns the default public Appleseum Store source configuration.
+func DefSourceConfig() StoreConfig {
+	return StoreConfig{
+		Id:          storeindex.DefStoreId,
+		Name:        storeindex.DefStoreName,
+		Description: storeindex.DefStoreDescription,
+		Homepage:    storeindex.DefStoreHomepage,
+		IndexUrl:    defStoreIndexUrl,
+	}
 }
 
 // New initializes the store client from disk cache and starts its download workers.
@@ -109,53 +143,79 @@ func New(ctx context.Context, cfg Config, s *db.Db, lib *library.Service) (*Serv
 	}
 	sources := cfg.Stores
 	if len(sources) == 0 {
-		sources = []StoreConfig{{
-			Id:          storeindex.DefStoreId,
-			Name:        storeindex.DefStoreName,
-			Description: storeindex.DefStoreDescription,
-			Homepage:    storeindex.DefStoreHomepage,
-			IndexUrl:    defStoreIndexUrl,
-		}}
+		sources = []StoreConfig{DefSourceConfig()}
+	}
+	syncInterval := cfg.SyncInterval
+	if syncInterval == 0 {
+		syncInterval = syncTtl
 	}
 	svcCtx, cancel := context.WithCancel(ctx)
 	svc := &Service{
-		db:     s,
-		lib:    lib,
-		http:   buildHttpClient(cfg.HttpClient),
-		now:    now,
-		report: report,
-		stores: make(map[string]*storeEntry, len(sources)),
-		ctx:    svcCtx,
-		cancel: cancel,
-		wake:   make(chan struct{}, 1),
+		db:            s,
+		lib:           lib,
+		http:          buildHttpClient(cfg.HttpClient),
+		now:           now,
+		report:        report,
+		syncInterval:  syncInterval,
+		public:        cfg.Public,
+		sharedLibrary: cfg.SharedLibrary,
+		stores:        make(map[string]*storeEntry, len(sources)),
+		ctx:           svcCtx,
+		cancel:        cancel,
+		wake:          make(chan struct{}, library.AccountTransfers),
 	}
 	for i, src := range sources {
-		if !wire.ValidStoreId(src.Id) || src.IndexUrl == "" {
+		if !wire.ValidStoreId(src.Id) || (src.IndexUrl == "" && src.LocalSnapshot == nil) {
 			cancel()
 			return nil, fmt.Errorf("storeclient: invalid store source %q", src.Id)
 		}
 		if _, dup := svc.stores[src.Id]; dup {
 			continue
 		}
-		owner, repo, _ := strings.Cut(src.Id, "/")
-		dir := filepath.Join(cfg.DataDir, storesCacheDirName, owner+"__"+repo)
-		if err := os.MkdirAll(filepath.Join(dir, iconsCacheDirName), 0o700); err != nil {
-			cancel()
-			return nil, err
+		var dir string
+		if src.LocalSnapshot == nil {
+			owner, repo, _ := strings.Cut(src.Id, "/")
+			dir = filepath.Join(cfg.DataDir, storesCacheDirName, owner+"__"+repo)
+			if err := os.MkdirAll(filepath.Join(dir, iconsCacheDirName), 0o700); err != nil {
+				cancel()
+				return nil, err
+			}
 		}
 		entry := &storeEntry{cfg: src, dir: dir}
-		entry.loadFromDisk(report)
+		if src.LocalSnapshot == nil {
+			entry.loadFromDisk(report)
+		}
 		svc.stores[src.Id] = entry
 		svc.order = append(svc.order, src.Id)
 		if i == 0 {
 			svc.defStoreId = src.Id
 		}
 	}
+	if s != nil {
+		s.SetDefaultStore(svc.defStoreId)
+		if err := s.PruneStoreProjections(svcCtx, svc.order); err != nil {
+			cancel()
+			return nil, err
+		}
+		for _, id := range svc.order {
+			entry := svc.stores[id]
+			if entry.cfg.LocalSnapshot != nil {
+				_, _, _, _, _ = svc.localSnapshot(svcCtx, entry)
+			} else {
+				_ = svc.projectStore(svcCtx, id, entry.catalog)
+			}
+		}
+	}
 	for range library.AccountTransfers {
 		svc.wg.Go(svc.work)
 	}
-	if queued, err := s.HasQueuedStoreDownloads(svcCtx); err == nil && queued {
-		svc.Wake()
+	if s != nil {
+		if queued, err := s.HasQueuedStoreDownloads(svcCtx); err == nil && queued {
+			svc.Wake()
+		}
+	}
+	if syncInterval > 0 {
+		svc.wg.Go(func() { svc.syncLoop(syncInterval) })
 	}
 	return svc, nil
 }
@@ -168,9 +228,12 @@ func (s *Service) Close() {
 
 // Wake notifies the store download workers that queued tasks are ready.
 func (s *Service) Wake() {
-	select {
-	case s.wake <- struct{}{}:
-	default:
+	for range library.AccountTransfers {
+		select {
+		case s.wake <- struct{}{}:
+		default:
+			return
+		}
 	}
 }
 
@@ -236,49 +299,120 @@ func (e *storeEntry) loadFromDisk(report func(string, error)) {
 	e.setIndex(&idx, meta, syncedAt, "")
 }
 
-func (e *storeEntry) setIndex(idx *storeindex.Index, meta storeMetaCache, syncedAt time.Time, lastErr fault.Code) {
-	tags := make(map[string]storeindex.Tag, len(idx.Tags))
-	for _, tag := range idx.Tags {
-		tags[tag.Id] = tag
-	}
+func (e *storeEntry) setIndex(idx *storeindex.Index, meta storeMetaCache, syncedAt time.Time, lastErr fault.Code) *catalogCache {
+	cat := buildCatalogCache(idx)
 	e.mu.Lock()
 	e.index = idx
-	e.tagById = tags
+	e.catalog = cat
 	e.meta = meta
 	e.syncedAt = syncedAt
 	e.lastErr = lastErr
 	e.mu.Unlock()
+	return cat
 }
 
-func (e *storeEntry) snapshot() (*storeindex.Index, map[string]storeindex.Tag, wire.StoreSourceInfo) {
+func (s *Service) snapshotInfo(ctx context.Context, e *storeEntry) wire.StoreSourceInfo {
+	if e.cfg.LocalSnapshot != nil {
+		_, _, _, info, _ := s.localSnapshot(ctx, e)
+		return info
+	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	return buildSourceInfo(e.cfg, e.index, e.catalog, e.meta, e.syncing, e.lastErr)
+}
+
+func (s *Service) localSnapshot(ctx context.Context, e *storeEntry) (*storeindex.Index, *catalogCache, string, wire.StoreSourceInfo, error) {
+	snap, err := e.cfg.LocalSnapshot(ctx)
+	if err != nil {
+		info := buildSourceInfo(e.cfg, nil, nil, storeMetaCache{}, false, fault.Of(err))
+		return nil, nil, "", info, err
+	}
+	var syncedAtStr string
+	if !snap.SyncedAt.IsZero() {
+		syncedAtStr = snap.SyncedAt.UTC().Format(time.RFC3339)
+	}
+	meta := storeMetaCache{SyncedAt: syncedAtStr}
+	if snap.Revision != "" {
+		e.mu.RLock()
+		ready := e.localRev == snap.Revision && e.localCatalog != nil && e.localIconsDir == snap.IconsDir && e.projectedRev == snap.Revision
+		idx := e.localIndex
+		cat := e.localCatalog
+		e.mu.RUnlock()
+		if ready {
+			info := buildSourceInfo(e.cfg, idx, cat, meta, false, "")
+			return idx, cat, snap.IconsDir, info, nil
+		}
+	}
+
+	e.syncMu.Lock()
+	defer e.syncMu.Unlock()
+
+	var idx *storeindex.Index
+	var cat *catalogCache
+	var needsProj bool
+	if snap.Revision != "" {
+		e.mu.RLock()
+		if e.localRev == snap.Revision && e.localCatalog != nil && e.localIconsDir == snap.IconsDir {
+			idx = e.localIndex
+			cat = e.localCatalog
+			needsProj = e.projectedRev != snap.Revision
+		}
+		e.mu.RUnlock()
+	}
+	if cat == nil {
+		idx = snap.Index
+		cat = buildCatalogCache(snap.Index)
+		needsProj = true
+	}
+	projErr := error(nil)
+	if needsProj {
+		projErr = s.projectStore(ctx, e.cfg.Id, cat)
+	}
+	if snap.Revision != "" {
+		e.mu.Lock()
+		e.localRev = snap.Revision
+		e.localIndex = idx
+		e.localCatalog = cat
+		e.localIconsDir = snap.IconsDir
+		if projErr == nil {
+			e.projectedRev = snap.Revision
+		}
+		e.mu.Unlock()
+	}
+	info := buildSourceInfo(e.cfg, idx, cat, meta, false, "")
+	return idx, cat, snap.IconsDir, info, nil
+}
+
+func buildSourceInfo(cfg StoreConfig, idx *storeindex.Index, cat *catalogCache, meta storeMetaCache, syncing bool, lastErr fault.Code) wire.StoreSourceInfo {
 	info := wire.StoreSourceInfo{
-		Id:          e.cfg.Id,
-		Name:        e.cfg.Name,
-		Description: e.cfg.Description,
-		Homepage:    e.cfg.Homepage,
-		ReleaseId:   e.meta.ReleaseId,
-		SyncedAt:    e.meta.SyncedAt,
-		Syncing:     e.syncing,
-		Error:       e.lastErr,
+		Id:          cfg.Id,
+		Name:        cfg.Name,
+		Description: cfg.Description,
+		Homepage:    cfg.Homepage,
+		ReleaseId:   meta.ReleaseId,
+		SyncedAt:    meta.SyncedAt,
+		Syncing:     syncing,
+		Draft:       cfg.Draft,
+		Error:       lastErr,
 	}
-	if e.index != nil {
-		if e.index.Store.Name != "" {
-			info.Name = e.index.Store.Name
+	if idx != nil {
+		if idx.Store.Name != "" {
+			info.Name = idx.Store.Name
 		}
-		if e.index.Store.Description != "" {
-			info.Description = e.index.Store.Description
+		if idx.Store.Description != "" {
+			info.Description = idx.Store.Description
 		}
-		if e.index.Store.Homepage != "" {
-			info.Homepage = e.index.Store.Homepage
+		if idx.Store.Homepage != "" {
+			info.Homepage = idx.Store.Homepage
 		}
-		if e.index.ReleaseId != "" {
-			info.ReleaseId = e.index.ReleaseId
+		if idx.ReleaseId != "" {
+			info.ReleaseId = idx.ReleaseId
 		}
-		info.AppCount = len(e.index.Apps)
 	}
-	return e.index, e.tagById, info
+	if cat != nil {
+		info.AppCount = len(cat.entries)
+	}
+	return info
 }
 
 func (s *Service) resolveEntry(storeId string) (*storeEntry, error) {
@@ -292,26 +426,41 @@ func (s *Service) resolveEntry(storeId string) (*storeEntry, error) {
 	return entry, nil
 }
 
-// EnsureSynced makes sure the store index is loaded, syncing from upstream if absent or stale.
-func (s *Service) EnsureSynced(ctx context.Context, storeId string) (*storeindex.Index, map[string]storeindex.Tag, error) {
+// resolveCatalog ensures the store index is loaded and returns its catalogCache, index, and local icons dir.
+func (s *Service) resolveCatalog(ctx context.Context, storeId string) (*storeEntry, *storeindex.Index, *catalogCache, string, error) {
 	entry, err := s.resolveEntry(storeId)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, "", err
+	}
+	if entry.cfg.LocalSnapshot != nil {
+		idx, cat, iconsDir, _, err := s.localSnapshot(ctx, entry)
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		return entry, idx, cat, iconsDir, nil
+	}
+
+	ttl := s.syncInterval
+	if ttl <= 0 {
+		ttl = syncTtl
 	}
 	entry.mu.Lock()
 	idx := entry.index
-	tags := entry.tagById
-	stale := idx == nil || entry.syncedAt.IsZero() || s.now().Sub(entry.syncedAt) >= syncTtl
-	shouldBgSync := idx != nil && stale && !entry.syncing && !entry.bgSyncScheduled
+	cat := entry.catalog
+	stale := idx == nil || entry.syncedAt.IsZero() || s.now().Sub(entry.syncedAt) >= ttl
+	shouldBgSync := idx != nil && stale && !entry.syncing && !entry.bgSyncScheduled &&
+		(entry.lastBgAttempt.IsZero() || s.now().Sub(entry.lastBgAttempt) >= bgSyncRetryInterval)
 	if shouldBgSync {
 		entry.bgSyncScheduled = true
+		entry.lastBgAttempt = s.now()
 	}
 	entry.mu.Unlock()
 
-	if idx != nil && !stale {
-		return idx, tags, nil
+	iconsDir := filepath.Join(entry.dir, iconsCacheDirName)
+	if idx != nil && cat != nil && !stale {
+		return entry, idx, cat, iconsDir, nil
 	}
-	if idx != nil && stale {
+	if idx != nil && cat != nil && stale {
 		// Serve the cached index immediately while refreshing in the background.
 		if shouldBgSync {
 			s.wg.Go(func() {
@@ -325,16 +474,23 @@ func (s *Service) EnsureSynced(ctx context.Context, storeId string) (*storeindex
 				_ = s.syncEntry(bgCtx, entry, false)
 			})
 		}
-		return idx, tags, nil
+		return entry, idx, cat, iconsDir, nil
 	}
 	if err := s.syncEntry(ctx, entry, false); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, "", err
 	}
-	idx, tags, _ = entry.snapshot()
-	if idx == nil {
-		return nil, nil, fault.StoreUnavailable
+	entry.mu.RLock()
+	idx = entry.index
+	cat = entry.catalog
+	lastErr := entry.lastErr
+	entry.mu.RUnlock()
+	if idx == nil || cat == nil {
+		if lastErr != "" {
+			return nil, nil, nil, "", lastErr
+		}
+		return nil, nil, nil, "", fault.StoreUnavailable
 	}
-	return idx, tags, nil
+	return entry, idx, cat, iconsDir, nil
 }
 
 // Refresh forces an immediate index and icons sync for storeId.
@@ -343,20 +499,61 @@ func (s *Service) Refresh(ctx context.Context, storeId string) (wire.StoreSource
 	if err != nil {
 		return wire.StoreSourceInfo{}, err
 	}
+	if entry.cfg.LocalSnapshot != nil {
+		_, _, _, info, err := s.localSnapshot(ctx, entry)
+		if err != nil {
+			return wire.StoreSourceInfo{}, err
+		}
+		return info, nil
+	}
 	if err := s.syncEntry(ctx, entry, true); err != nil {
 		return wire.StoreSourceInfo{}, err
 	}
-	_, _, info := entry.snapshot()
-	return info, nil
+	return s.snapshotInfo(ctx, entry), nil
+}
+
+func (s *Service) syncLoop(interval time.Duration) {
+	syncAll := func() {
+		for _, id := range s.order {
+			if s.ctx.Err() != nil {
+				return
+			}
+			entry := s.stores[id]
+			if entry == nil || entry.cfg.LocalSnapshot != nil {
+				continue
+			}
+			bgCtx, cancel := context.WithTimeout(s.ctx, syncMetaTimeout*2)
+			_ = s.syncEntry(bgCtx, entry, false)
+			cancel()
+		}
+	}
+	syncAll()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			syncAll()
+		}
+	}
 }
 
 func (s *Service) syncEntry(ctx context.Context, entry *storeEntry, force bool) error {
+	if entry.cfg.LocalSnapshot != nil {
+		return nil
+	}
 	entry.syncMu.Lock()
 	defer entry.syncMu.Unlock()
 
+	ttl := s.syncInterval
+	if ttl <= 0 {
+		ttl = syncTtl
+	}
 	entry.mu.RLock()
 	hasIndex := entry.index != nil
-	fresh := hasIndex && !entry.syncedAt.IsZero() && s.now().Sub(entry.syncedAt) < syncTtl
+	fresh := hasIndex && !entry.syncedAt.IsZero() && s.now().Sub(entry.syncedAt) < ttl
 	prevMeta := entry.meta
 	entry.mu.RUnlock()
 	if !force && fresh {
@@ -372,7 +569,7 @@ func (s *Service) syncEntry(ctx context.Context, entry *storeEntry, force bool) 
 		entry.mu.Unlock()
 	}()
 
-	idx, err := s.fetchIndex(ctx, entry.cfg.IndexUrl)
+	idx, rawYaml, err := s.fetchIndex(ctx, entry.cfg.IndexUrl)
 	if err != nil {
 		if errors.Is(err, errHttpNotFound) {
 			_ = os.Remove(filepath.Join(entry.dir, indexCacheFilename))
@@ -387,40 +584,45 @@ func (s *Service) syncEntry(ctx context.Context, entry *storeEntry, force bool) 
 					Description: entry.cfg.Description,
 					Homepage:    entry.cfg.Homepage,
 				},
-				Apps: []storeindex.App{},
+				Bundles: []storeindex.Bundle{},
 			}
 			nowUtc := s.now().UTC()
 			nextMeta := storeMetaCache{
 				SyncedAt: nowUtc.Format(time.RFC3339),
 			}
 			if metaBytes, metaErr := json.Marshal(nextMeta); metaErr == nil {
-				if writeErr := writeFileAtomic(filepath.Join(entry.dir, metaCacheFilename), metaBytes); writeErr != nil {
+				if writeErr := fsutil.WriteFileAtomic(filepath.Join(entry.dir, metaCacheFilename), metaBytes); writeErr != nil {
 					s.report("store_sync_write_meta", writeErr)
 				}
 			}
-			entry.setIndex(&emptyIdx, nextMeta, nowUtc, "")
+			cat := entry.setIndex(&emptyIdx, nextMeta, nowUtc, "")
+			_ = s.projectStore(ctx, entry.cfg.Id, cat)
 			return nil
 		}
+		code := fault.StoreUnavailable
+		if errors.Is(err, storeindex.ErrUnsupportedVersion) {
+			code = fault.StoreUnsupportedVersion
+		}
 		entry.mu.Lock()
-		entry.lastErr = fault.StoreUnavailable
+		entry.lastErr = code
 		entry.mu.Unlock()
 		s.report("store_sync_index", err)
-		return fault.StoreUnavailable
+		return code
 	}
 
 	iconsSha := prevMeta.IconsSha256
-	if idx.Icons != nil && idx.Icons.Path != "" {
-		needIcons := idx.Icons.Sha256 != prevMeta.IconsSha256 || !iconsPresent(entry.dir, idx)
+	if idx.IconsSha256 != "" {
+		needIcons := idx.IconsSha256 != prevMeta.IconsSha256 || !iconsPresent(entry.dir, idx)
 		if needIcons {
-			iconsUrl := strings.TrimRight(idx.Store.FilesUrl, "/") + "/" + strings.TrimLeft(idx.Icons.Path, "/")
-			if err := s.fetchAndInstallIcons(ctx, entry.dir, iconsUrl, idx.Icons.Sha256); err != nil {
+			iconsUrl := strings.TrimRight(idx.Store.FilesUrl, "/") + "/" + idx.ReleaseId + "/" + storeindex.IconsArchiveFilename
+			if err := s.fetchAndInstallIcons(ctx, entry.dir, iconsUrl, idx.IconsSha256); err != nil {
 				entry.mu.Lock()
 				entry.lastErr = fault.StoreUnavailable
 				entry.mu.Unlock()
 				s.report("store_sync_icons", err)
 				return fault.StoreUnavailable
 			}
-			iconsSha = idx.Icons.Sha256
+			iconsSha = idx.IconsSha256
 		}
 	} else {
 		iconsSha = ""
@@ -438,37 +640,38 @@ func (s *Service) syncEntry(ctx context.Context, entry *storeEntry, force bool) 
 		return err
 	}
 
-	yamlBytes, err := storeindex.EncodeYaml(idx)
-	if err != nil {
-		return failCache("store_sync_encode_index", err)
-	}
 	nowUtc := s.now().UTC()
 	nextMeta := storeMetaCache{
 		ReleaseId:   idx.ReleaseId,
 		SyncedAt:    nowUtc.Format(time.RFC3339),
 		IconsSha256: iconsSha,
 	}
-	if err := writeFileAtomic(filepath.Join(entry.dir, indexCacheFilename), yamlBytes); err != nil {
+	if err := fsutil.WriteFileAtomic(filepath.Join(entry.dir, indexCacheFilename), rawYaml); err != nil {
 		return failCache("store_sync_write_index", err)
 	}
 	metaBytes, err := json.Marshal(nextMeta)
 	if err != nil {
 		return failCache("store_sync_encode_meta", err)
 	}
-	if err := writeFileAtomic(filepath.Join(entry.dir, metaCacheFilename), metaBytes); err != nil {
+	if err := fsutil.WriteFileAtomic(filepath.Join(entry.dir, metaCacheFilename), metaBytes); err != nil {
 		return failCache("store_sync_write_meta", err)
 	}
 
-	entry.setIndex(&idx, nextMeta, nowUtc, "")
+	cat := entry.setIndex(&idx, nextMeta, nowUtc, "")
+	_ = s.projectStore(ctx, entry.cfg.Id, cat)
 	return nil
 }
 
-func (s *Service) fetchIndex(ctx context.Context, rawUrl string) (storeindex.Index, error) {
-	raw, err := s.fetchBytes(ctx, rawUrl, maxIndexZipBytes)
+func (s *Service) fetchIndex(ctx context.Context, rawUrl string) (storeindex.Index, []byte, error) {
+	rawZip, err := s.fetchBytes(ctx, rawUrl, maxIndexZipBytes)
 	if err != nil {
-		return storeindex.Index{}, err
+		return storeindex.Index{}, nil, err
 	}
-	return storeindex.ReadIndexZip(raw)
+	idx, rawYaml, err := storeindex.ReadIndexZipRaw(rawZip)
+	if err != nil {
+		return storeindex.Index{}, nil, err
+	}
+	return idx, rawYaml, nil
 }
 
 func (s *Service) fetchAndInstallIcons(ctx context.Context, storeDir, rawUrl, expectedSha256 string) error {
@@ -486,7 +689,7 @@ func (s *Service) fetchAndInstallIcons(ctx context.Context, storeDir, rawUrl, ex
 	}
 	iconsDir := filepath.Join(storeDir, iconsCacheDirName)
 	for name, data := range icons {
-		if err := writeFileAtomic(filepath.Join(iconsDir, name), data); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(iconsDir, name), data); err != nil {
 			return err
 		}
 	}
@@ -547,42 +750,5 @@ func pruneIconsDir(iconsDir string, keep map[string][]byte) error {
 			}
 		}
 	}
-	return nil
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
-		return nil
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
 	return nil
 }

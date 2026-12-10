@@ -111,8 +111,11 @@ test('install link opens in a new tab without displaying its raw URL', async ({ 
 test('copy install link over HTTP without displaying a link field', async ({ page }) => {
   await fakeApi(page)
   let qrTrace = ''
+  let qrLang = ''
   await page.route('**/api/shares/*/qr*', (route) => {
-    qrTrace = new URL(route.request().url()).searchParams.get('trace_id') ?? ''
+    const params = new URL(route.request().url()).searchParams
+    qrTrace = params.get('trace_id') ?? ''
+    qrLang = params.get('lang') ?? ''
     return route.fallback()
   })
   await page.goto('/downloads')
@@ -133,9 +136,12 @@ test('copy install link over HTTP without displaying a link field', async ({ pag
     dialog.getByRole('img', { name: 'QR-код для установки приложений', exact: true }),
   ).toBeVisible()
   expect(qrTrace).toMatch(/^[a-z0-9]{7}$/)
+  expect(qrLang).toBe('ru')
   const expected =
     'itms-services://localhost/?action=download-manifest&url=' +
-    encodeURIComponent(`https://192.168.50.10:8443/manifests/test.plist?trace_id=${qrTrace}`)
+    encodeURIComponent(
+      `https://192.168.50.10:8443/manifests/test.plist?trace_id=${qrTrace}&lang=ru`,
+    )
   await dialog.getByRole('button', { name: 'Скопировать ссылку', exact: true }).click()
   await expect(dialog.getByRole('button', { name: 'Скопировано', exact: true })).toBeVisible()
   await expect(page.locator('html')).toHaveAttribute('data-copied-install-link', expected)

@@ -29,6 +29,7 @@ export const ru = {
   found: 'Отметить найденные',
   clear: 'Снять все',
   clearData: 'Очистить',
+  loading: 'Загрузка…',
   empty: 'Приложений пока нет',
   emptySearch: 'Ничего не найдено',
   name: 'Приложение',
@@ -38,6 +39,7 @@ export const ru = {
   purchasedAt: 'Куплено',
   totalItems: (count: number) => `Всего: ${count} шт.`,
   countInParens: (count: number) => `(${count} шт.)`,
+  andMore: (count: number) => `и ещё ${count} шт.`,
   noValue: '—',
   date: 'Добавлено',
   previous: 'Назад',
@@ -56,6 +58,14 @@ export const ru = {
   connectionLost: 'Связь с сервером потеряна. Проверьте, работает ли Appleseum.',
   ishConnectionLost:
     'Связь с сервером потеряна. Appleseum работает в iSH: iOS/iPadOS могла приостановить или завершить его работу в фоне. Откройте iSH и проверьте, работает ли сервер.',
+  updateAvailableTitle: 'Доступно обновление',
+  updateAvailableText: (latest: string, current: string) =>
+    `Вышла новая версия Appleseum v${latest} (текущая: v${current}).`,
+  updateReleasedAt: (day: string) => `Дата выхода: ${day}`,
+  updateRecommendation:
+    'Не игнорируйте обновления — они могут влиять на работоспособность утилиты.',
+  updateLater: 'Позже',
+  updateGuide: 'Как обновить',
 }
 
 export const en: typeof ru = {
@@ -88,6 +98,7 @@ export const en: typeof ru = {
   found: 'Select matching',
   clear: 'Clear selection',
   clearData: 'Clear',
+  loading: 'Loading…',
   empty: 'No apps yet',
   emptySearch: 'No matches',
   name: 'App',
@@ -97,6 +108,7 @@ export const en: typeof ru = {
   purchasedAt: 'Purchased',
   totalItems: (count: number) => `Total: ${count}`,
   countInParens: (count: number) => `(${count})`,
+  andMore: (count: number) => `and ${count} more`,
   noValue: '—',
   date: 'Added',
   previous: 'Previous',
@@ -115,4 +127,11 @@ export const en: typeof ru = {
   connectionLost: 'Connection to the server lost. Check that Appleseum is running.',
   ishConnectionLost:
     'Connection to the server lost. Appleseum runs in iSH: iOS/iPadOS may have suspended or terminated it in the background. Open iSH and check that the server is running.',
+  updateAvailableTitle: 'Update available',
+  updateAvailableText: (latest: string, current: string) =>
+    `Appleseum v${latest} is now available (current: v${current}).`,
+  updateReleasedAt: (day: string) => `Released: ${day}`,
+  updateRecommendation: 'Do not ignore updates — they may affect how Appleseum works.',
+  updateLater: 'Later',
+  updateGuide: 'How to update',
 }

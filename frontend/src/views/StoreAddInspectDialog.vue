@@ -5,6 +5,7 @@ import Modal from '../components/Modal.vue'
 import type { BatchIpaItem } from '../composables/useStoreAddBatch.ts'
 import { bytes, purchaseDate } from '../i18n/format.ts'
 import { t } from '../i18n/index.ts'
+import { batchItemStatusClass, batchItemStatusLabel } from './storeAdminHelpers.ts'
 
 const props = defineProps<{
   item: BatchIpaItem
@@ -18,46 +19,6 @@ defineEmits<{
 }>()
 
 const title = computed(() => props.item.checkResult?.name || props.item.label)
-
-const statusLabel = computed(() => {
-  switch (props.item.status) {
-    case 'queued':
-      return t.value.storeBatchStatusQueued
-    case 'checking':
-      return t.value.storeBatchStatusChecking
-    case 'valid':
-      return props.item.checkResult?.warnings.length || props.item.checkResult?.needsRepack
-        ? t.value.storeBatchStatusWarning
-        : t.value.storeBatchStatusReady
-    case 'duplicate_version':
-      return t.value.storeBatchStatusDuplicate
-    case 'invalid':
-    case 'add_failed':
-      return t.value.storeBatchStatusError
-    case 'adding':
-      return t.value.storeBatchStatusAdding
-    case 'added':
-      return t.value.storeBatchStatusAdded
-  }
-})
-
-const statusClass = computed(() => {
-  switch (props.item.status) {
-    case 'valid':
-      return props.item.checkResult?.warnings.length || props.item.checkResult?.needsRepack
-        ? 'warning'
-        : 'status-ok'
-    case 'added':
-      return 'status-ok'
-    case 'duplicate_version':
-      return 'warning'
-    case 'invalid':
-    case 'add_failed':
-      return 'status-bad'
-    default:
-      return ''
-  }
-})
 </script>
 
 <template>
@@ -83,7 +44,9 @@ const statusClass = computed(() => {
             <span>{{ bytes(item.size) }}</span>
           </div>
         </div>
-        <span class="badge" :class="statusClass">{{ statusLabel }}</span>
+        <span class="badge" :class="batchItemStatusClass(item)">
+          {{ batchItemStatusLabel(item) }}
+        </span>
       </div>
 
       <dl

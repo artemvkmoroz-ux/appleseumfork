@@ -21,6 +21,8 @@ type Db struct {
 	dir        string
 	terminalMu sync.Mutex
 	terminal   map[string]transferEnd
+	defStoreMu sync.RWMutex
+	defStore   string
 }
 
 type transferEnd struct {

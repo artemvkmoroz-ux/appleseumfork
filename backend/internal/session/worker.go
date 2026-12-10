@@ -287,10 +287,32 @@ func (w *Workspace) prepareDownloadSinfs(owner string) func(context.Context, str
 			}
 			return nil, nil
 		}
-		defer secret.Clear()
-
 		fpKeys, clearKeys := fairPlayKeys(secret.Keys)
-		defer clearKeys()
+		defer func() {
+			clearKeys()
+			secret.Clear()
+		}()
+
+		var missingKeyId uint32
+		needsRefresh := false
+		for _, entry := range sinfs {
+			sinfUser, sinfKeyId, parseErr := applekit.SinfSelector(entry.Raw)
+			if parseErr == nil && sinfUser == secret.User {
+				if _, ok := applekit.SelectDecryptKey(fpKeys, sinfKeyId); !ok {
+					missingKeyId = sinfKeyId
+					needsRefresh = true
+					break
+				}
+			}
+		}
+		if needsRefresh {
+			if refreshed, ok := w.refreshDownloadDrmKeys(ctx, owner, missingKeyId); ok {
+				clearKeys()
+				secret.Clear()
+				secret = refreshed
+				fpKeys, clearKeys = fairPlayKeys(secret.Keys)
+			}
+		}
 
 		recipes := make([]ipa.PortableSinfRecipe, 0, len(sinfs))
 		defer func() {

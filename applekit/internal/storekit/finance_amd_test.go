@@ -84,7 +84,7 @@ func TestFinanceAmdActionsAreBoundedAndIncompleteChallengesAreExplicit(t *testin
 			want := 1
 			if kind == "RP" {
 				response.Header.Set("X-Apple-AMD-Action", "RP")
-				want = 3
+				want = 6
 			} else if kind != "message-only" {
 				response.Header.Set("X-Apple-AMD-Action", "SP")
 			}

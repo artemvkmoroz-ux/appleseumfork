@@ -3,22 +3,21 @@ package storekit
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/hex"
+	"crypto/sha256"
 	"fmt"
 	"howett.net/plist"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
-	"github.com/hyperion-cs/appleseum/applekit/internal/cryptoutil"
 	"github.com/hyperion-cs/appleseum/applekit/internal/httpx"
 	"github.com/hyperion-cs/appleseum/applekit/internal/plistutil"
 )
 
-// Dispatch and asset GETs use the legacy UA; AMD dispatch uses actor metadata.
 const (
-	DefDownloadUserAgent = "Configurator/2.18 (Macintosh; OS X 15.3.2; 24D81) AppleWebKit/0620.2.4.11.6"
+	serialAlphabet = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+	serialLength   = 10
 )
 
 func (s *Session) requestDownloadItem(ctx context.Context, appId int64, kb, externalVersionId string, needSinfs bool) (item, data map[string]any, status int, err error) {
@@ -119,7 +118,7 @@ func (s *Session) volumeStoreDownload(ctx context.Context, appId int64, kb, exte
 		"guid":          s.Account.Guid,
 		"kbsync":        kb,
 		"salableAdamId": strconv.FormatInt(appId, 10),
-		"serialNumber":  fserial(s.Account.Guid),
+		"serialNumber":  deviceSerialNumber(s.Account.Guid),
 	}
 	if externalVersionId != "" {
 		payload["externalVersionId"] = externalVersionId
@@ -131,8 +130,9 @@ func (s *Session) volumeStoreDownload(ctx context.Context, appId int64, kb, exte
 	if err != nil {
 		return nil, 0, err
 	}
+	reqCtx := httpx.WithPlatform(httpx.WithProfile(ctx, httpx.Configurator), s.Platform())
 	for attempt := 0; attempt < 6; attempt++ {
-		req, err := http.NewRequestWithContext(httpx.WithProfile(ctx, httpx.Configurator), http.MethodPost, endpoint.String(), bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
 		if err != nil {
 			return nil, 0, err
 		}
@@ -146,7 +146,7 @@ func (s *Session) volumeStoreDownload(ctx context.Context, appId int64, kb, exte
 				return nil, 0, err
 			}
 		} else {
-			req.Header.Set("User-Agent", DefDownloadUserAgent)
+			req.Header.Set("User-Agent", httpx.UserAgentFor(reqCtx))
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
 		req.Header.Set("iCloud-DSID", s.Account.DirectoryServicesId)
@@ -230,17 +230,13 @@ func dialogIsAuthorization(data map[string]any) bool {
 	return kind == "authorization"
 }
 
-// fserial encodes the fixed volumeStoreDownload prefix and the GUID's last four bytes.
-func fserial(guid string) string {
-	b := append([]byte(nil), downloadSerialPrefix[:]...)
-	tail := guid
-	if len(tail) >= 8 {
-		tail = tail[len(tail)-8:]
+func deviceSerialNumber(guid string) string {
+	digest := sha256.Sum256([]byte("serial:" + strings.ToUpper(strings.TrimSpace(guid))))
+	var out [serialLength]byte
+	for i := range out {
+		out[i] = serialAlphabet[int(digest[i])%len(serialAlphabet)]
 	}
-	if raw, err := hex.DecodeString(tail); err == nil {
-		b = append(b, raw...)
-	}
-	return base64.StdEncoding.EncodeToString(b)
+	return string(out[:])
 }
 
 func decodePlist(body []byte, value any) error {
@@ -249,5 +245,3 @@ func decodePlist(body []byte, value any) error {
 	}
 	return nil
 }
-
-var downloadSerialPrefix = cryptoutil.ReadAsset[[5]byte](formatAssets, "assets/download-serial-prefix.bin")

@@ -26,26 +26,29 @@ var dependencies = map[string][]string{
 	"artwork":      nil,
 	"netcompat":    {"rawlog"},
 	"distribution": nil,
+	"fsutil":       nil,
+	"searchnorm":   nil,
 	"storeindex":   {"artwork"},
 	"wire":         {"fault", "storeindex"},
 	"paging":       {"fault", "wire"},
-	"db":           {"fault", "wire", "paging", "artwork"},
+	"db":           {"fault", "wire", "paging", "artwork", "searchnorm"},
 	"debuglog":     {"fault", "wire", "paging", "rawlog", "product"},
 	"account":      {"fault", "wire", "db"},
 	"library":      {"fault", "wire", "db", "artwork"},
 	"sharing":      {"fault", "wire", "db"},
 	"catalog":      {"fault", "wire", "paging", "db", "account", "library"},
 	"session":      {"fault", "wire", "db", "account", "library", "catalog", "sharing", "rawlog"},
-	"storeadmin":   {"fault", "wire", "db", "account", "storeindex", "artwork", "rawlog"},
-	"storeclient":  {"fault", "wire", "paging", "db", "library", "storeindex", "rawlog"},
-	"api":          {"fault", "wire", "paging", "db", "account", "library", "sharing", "session", "debuglog", "artwork", "rawlog", "storeadmin", "storeclient", "storeindex"},
-	"app":          {"api", "session", "library", "db", "account", "debuglog", "product", "rawlog", "storeadmin", "storeclient"},
+	"storeadmin":   {"fault", "wire", "db", "account", "storeindex", "rawlog", "fsutil"},
+	"storeclient":  {"fault", "wire", "paging", "db", "library", "searchnorm", "storeindex", "rawlog", "fsutil"},
+	"updatecheck":  {"wire", "product"},
+	"api":          {"fault", "wire", "paging", "db", "account", "library", "sharing", "session", "debuglog", "artwork", "rawlog", "storeadmin", "storeclient", "updatecheck"},
+	"app":          {"api", "session", "library", "db", "account", "debuglog", "product", "rawlog", "storeadmin", "storeclient", "updatecheck"},
 }
 
 // Only these packages may use the database or serve HTTP.
 var (
 	sqlUsers  = []string{"db"}
-	httpUsers = []string{"api", "app", "debuglog", "rawlog", "session", "account", "storeadmin", "storeclient"}
+	httpUsers = []string{"api", "app", "debuglog", "rawlog", "session", "account", "storeadmin", "storeclient", "updatecheck"}
 )
 
 var sqlStatement = regexp.MustCompile(`(?i)^\s*(SELECT|INSERT|UPDATE|CREATE|DROP|PRAGMA)\s|^\s*DELETE\s+FROM\s`)

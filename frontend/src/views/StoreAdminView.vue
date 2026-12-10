@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { useTimeoutFn } from '@vueuse/core'
 import { computed, ref, useId } from 'vue'
+import { copyText } from '../platform/browser.ts'
+import { date } from '../i18n/format.ts'
+import { errorText, t, useErrorMessage } from '../i18n/index.ts'
 import { parseRepoSlug, useStoreAdmin } from '../composables/useStoreAdmin.ts'
 import ChoiceSelect from '../components/ChoiceSelect.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -8,11 +11,12 @@ import Icon from '../components/Icon.vue'
 import MessageDialog from '../components/MessageDialog.vue'
 import Modal from '../components/Modal.vue'
 import SegmentedControl from '../components/SegmentedControl.vue'
-import { bytes, date } from '../i18n/format.ts'
-import { errorText, t, useErrorMessage } from '../i18n/index.ts'
-import { copyText } from '../platform/browser.ts'
+import { provideStoreAdmin } from './storeAdminContext.ts'
+import { formatStoreProgress } from './storeAdminHelpers.ts'
 import StoreAddIpaDialog from './StoreAddIpaDialog.vue'
 import StoreAppsSection from './StoreAppsSection.vue'
+import StoreCategoriesSection from './StoreCategoriesSection.vue'
+import StoreProductsSection from './StoreProductsSection.vue'
 import StoreTagsSection from './StoreTagsSection.vue'
 import StoreTokenDialog from './StoreTokenDialog.vue'
 
@@ -21,8 +25,9 @@ const copyConfirmMs = 2_000
 const formId = useId()
 const { code: errorCode } = useErrorMessage()
 const store = useStoreAdmin(errorCode)
+provideStoreAdmin(store)
 
-const subTab = ref<'apps' | 'tags' | 'draft'>('apps')
+const subTab = ref<'bundles' | 'products' | 'categories' | 'tags' | 'draft'>('bundles')
 const addRepoOpen = ref(false)
 const addRepoInput = ref('')
 const addRepoInvalid = ref(false)
@@ -46,9 +51,19 @@ const repoOptions = computed(() =>
 
 const sectionOptions = computed(() => [
   {
-    value: 'apps' as const,
-    label: t.value.storeTabApps,
-    count: t.value.itemCount(store.apps.value.length),
+    value: 'bundles' as const,
+    label: t.value.storeTabBundles,
+    count: t.value.itemCount(store.bundles.value.length),
+  },
+  {
+    value: 'products' as const,
+    label: t.value.storeTabProducts,
+    count: t.value.itemCount(store.products.value.length),
+  },
+  {
+    value: 'categories' as const,
+    label: t.value.storeTabCategories,
+    count: t.value.itemCount(store.categories.value.length),
   },
   {
     value: 'tags' as const,
@@ -74,8 +89,16 @@ const hasDiff = computed(() => {
   return Boolean(
     diff.added?.length ||
     diff.removed?.length ||
+    diff.categoriesAdded?.length ||
+    diff.categoriesUpdated?.length ||
+    diff.categoriesRemoved?.length ||
+    diff.productsAdded?.length ||
+    diff.productsUpdated?.length ||
+    diff.productsRemoved?.length ||
+    diff.tagsAdded?.length ||
     diff.tagsUpdated?.length ||
-    diff.appsUpdated?.length,
+    diff.tagsRemoved?.length ||
+    diff.bundlesUpdated?.length,
   )
 })
 
@@ -89,29 +112,9 @@ const activeDialog = computed(
     publishConfirm.value,
 )
 
-const pushProgressLabel = computed(() => {
-  const prog = store.pushProgress.value
-  if (!prog) return ''
-  switch (prog.stage) {
-    case 'syncing':
-      return t.value.storeProgressSyncing
-    case 'uploading': {
-      const details = prog.total ? `${bytes(prog.sent ?? 0)} / ${bytes(prog.total)}` : ''
-      return t.value.storeProgressUploadingFile(
-        prog.fileIndex ?? 1,
-        prog.fileCount ?? 1,
-        prog.percent ?? 0,
-        details,
-      )
-    }
-    case 'updating':
-    case 'done':
-    case 'preparing':
-    case 'transferring':
-    case 'checking':
-      return t.value.storeProgressUpdating
-  }
-})
+const pushProgressLabel = computed(() =>
+  store.pushProgress.value ? formatStoreProgress(store.pushProgress.value) : '',
+)
 
 function selectSlug(slug: string) {
   if (slug && slug !== store.selectedSlug.value) void store.selectStore(slug)
@@ -353,7 +356,7 @@ await store.loadStores()
             "
             @click="((errorCode = ''), (publishConfirm = true))"
           >
-            <Icon name="upload" :size="18" />
+            <Icon name="checkCircle" :size="18" />
             {{ t.storePublishButton }}
           </button>
         </div>
@@ -397,42 +400,24 @@ await store.loadStores()
 
     <template v-if="store.selectedRepo.value">
       <div class="section-switch">
-        <SegmentedControl v-model="subTab" :label="t.sections" :options="sectionOptions" />
+        <SegmentedControl v-model="subTab" :label="t.sections" :options="sectionOptions" wrap />
       </div>
 
       <p v-if="store.loadingOverview.value && !store.overview.value" role="status">
         <span class="spinner"></span>
-        {{ t.storeSyncing }}
+        {{ t.loading }}
       </p>
 
       <StoreAppsSection
-        v-else-if="subTab === 'apps'"
-        :owner="store.selectedRepo.value.owner"
-        :repo="store.selectedRepo.value.repo"
-        :apps="store.apps.value"
-        :tags="store.tags.value"
-        :tag-by-id="store.tagById.value"
-        :apps-by-tag-id="store.appsByTagId.value"
-        :draft-path-set="store.draftPathSet.value"
-        :synced-at="store.overview.value?.syncedAt ?? ''"
-        :has-token="Boolean(store.overview.value?.hasToken)"
-        :busy="store.busy.value"
-        :remove-version="store.removeVersion"
-        :update-app="store.updateApp"
+        v-else-if="subTab === 'bundles'"
         @add-ipa="((errorCode = ''), (addIpaOpen = true))"
       />
 
-      <StoreTagsSection
-        v-else-if="subTab === 'tags'"
-        :owner="store.selectedRepo.value.owner"
-        :repo="store.selectedRepo.value.repo"
-        :tags="store.tags.value"
-        :apps="store.apps.value"
-        :apps-by-tag-id="store.appsByTagId.value"
-        :busy="store.busy.value"
-        :save-tag="store.saveTag"
-        :delete-tag="store.deleteTag"
-      />
+      <StoreProductsSection v-else-if="subTab === 'products'" />
+
+      <StoreCategoriesSection v-else-if="subTab === 'categories'" />
+
+      <StoreTagsSection v-else-if="subTab === 'tags'" />
 
       <section v-else class="panel draft-panel">
         <div class="notes-header">
@@ -443,6 +428,65 @@ await store.loadStores()
           </button>
         </div>
         <div v-if="!hasDiff" class="muted">{{ t.storeDraftNoChanges }}</div>
+        <div v-else-if="store.overview.value?.diff" class="draft-diff-summary">
+          <span v-if="store.overview.value.diff.added?.length" class="badge">
+            {{ t.storeDraftStatVersionsAdded(store.overview.value.diff.added.length) }}
+          </span>
+          <span v-if="store.overview.value.diff.removed?.length" class="badge">
+            {{ t.storeDraftStatVersionsRemoved(store.overview.value.diff.removed.length) }}
+          </span>
+          <span
+            v-if="
+              store.overview.value.diff.productsAdded?.length ||
+              store.overview.value.diff.productsUpdated?.length ||
+              store.overview.value.diff.productsRemoved?.length
+            "
+            class="badge"
+          >
+            {{
+              t.storeDraftStatProducts(
+                store.overview.value.diff.productsAdded?.length ?? 0,
+                store.overview.value.diff.productsUpdated?.length ?? 0,
+                store.overview.value.diff.productsRemoved?.length ?? 0,
+              )
+            }}
+          </span>
+          <span
+            v-if="
+              store.overview.value.diff.categoriesAdded?.length ||
+              store.overview.value.diff.categoriesUpdated?.length ||
+              store.overview.value.diff.categoriesRemoved?.length
+            "
+            class="badge"
+          >
+            {{
+              t.storeDraftStatCategories(
+                store.overview.value.diff.categoriesAdded?.length ?? 0,
+                store.overview.value.diff.categoriesUpdated?.length ?? 0,
+                store.overview.value.diff.categoriesRemoved?.length ?? 0,
+              )
+            }}
+          </span>
+          <span
+            v-if="
+              store.overview.value.diff.tagsAdded?.length ||
+              store.overview.value.diff.tagsUpdated?.length ||
+              store.overview.value.diff.tagsRemoved?.length
+            "
+            class="badge"
+          >
+            {{
+              t.storeDraftStatTags(
+                store.overview.value.diff.tagsAdded?.length ?? 0,
+                store.overview.value.diff.tagsUpdated?.length ?? 0,
+                store.overview.value.diff.tagsRemoved?.length ?? 0,
+              )
+            }}
+          </span>
+          <span v-if="store.overview.value.diff.bundlesUpdated?.length" class="badge">
+            {{ t.storeDraftStatBundles(store.overview.value.diff.bundlesUpdated.length) }}
+          </span>
+        </div>
         <pre class="release-notes" data-scrollbar>{{
           store.overview.value?.releaseNotes || t.noValue
         }}</pre>
@@ -463,12 +507,17 @@ await store.loadStores()
           type="text"
           :placeholder="t.storeAddRepoPlaceholder"
           :disabled="store.busy.value"
+          @input="((addRepoInvalid = false), (errorCode = ''))"
         />
         <div v-if="addRepoInvalid || errorCode" class="notice" role="alert">
           {{ addRepoInvalid ? t.storeAddRepoInvalid : errorText(errorCode) }}
         </div>
         <div class="modal-actions">
-          <button type="button" :disabled="store.busy.value" @click="addRepoOpen = false">
+          <button
+            type="button"
+            :disabled="store.busy.value"
+            @click="((errorCode = ''), (addRepoOpen = false))"
+          >
             {{ t.cancel }}
           </button>
           <button
@@ -513,14 +562,6 @@ await store.loadStores()
 
     <StoreAddIpaDialog
       v-if="addIpaOpen && store.selectedRepo.value"
-      :owner="store.selectedRepo.value.owner"
-      :repo="store.selectedRepo.value.repo"
-      :apps="store.apps.value"
-      :tags="store.tags.value"
-      :tag-by-id="store.tagById.value"
-      :apps-by-tag-id="store.appsByTagId.value"
-      :busy="store.busy.value"
-      :on-overview="store.applyOverview"
       @close="((addIpaOpen = false), (errorCode = ''))"
     />
 
@@ -736,6 +777,7 @@ await store.loadStores()
 .section-switch {
   display: flex;
   justify-content: center;
+  min-width: 0;
 }
 .draft-panel {
   display: flex;
@@ -745,6 +787,11 @@ await store.loadStores()
 .draft-panel h3 {
   margin: 0;
   font-size: var(--md);
+}
+.draft-diff-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
 }
 .notes-header {
   display: flex;

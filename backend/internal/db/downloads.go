@@ -514,7 +514,7 @@ func (d *Db) ClaimStoreDownload(ctx context.Context) (job StoreJob, ok bool, err
 }
 
 // PublishStoreDownload moves a finished store download into the library unless canceled or duplicated.
-func (d *Db) PublishStoreDownload(ctx context.Context, partial string, meta ipa.Metadata, job StoreJob, size int64) error {
+func (d *Db) PublishStoreDownload(ctx context.Context, scope Scope, partial string, meta ipa.Metadata, job StoreJob, size int64) error {
 	bundle := cmp.Or(meta.Bundle, job.Bundle)
 	version := cmp.Or(meta.Version, job.Build)
 	displayVersion := cmp.Or(meta.DisplayVersion, job.Version)
@@ -529,7 +529,11 @@ func (d *Db) PublishStoreDownload(ctx context.Context, partial string, meta ipa.
 			}
 			return err
 		}
-		dup, err := storeVersionInLibrary(ctx, tx, Scope{Owner: owner}, bundle, job.CdHash, displayVersion, version)
+		checkScope := scope
+		if !checkScope.shared() && owner != "" {
+			checkScope.Owner = owner
+		}
+		dup, err := storeVersionInLibrary(ctx, tx, checkScope, bundle, job.CdHash, displayVersion, version)
 		if err != nil {
 			return err
 		}

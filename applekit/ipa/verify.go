@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/bundle"
 	"github.com/hyperion-cs/appleseum/applekit/internal/fairplay"
@@ -202,7 +203,7 @@ func probeBundleExecutable(files []*zip.File, bundlePrefix, stem string) *machoV
 		return nil
 	}
 	defer rc.Close()
-	_, probe, err := inspectMachoSignature(rc, nil, false, false, nil, nil)
+	_, probe, err := inspectMachoSignature(rc, nil, false, parsedProfile{}, nil, nil, time.Time{})
 	if err != nil {
 		return nil
 	}

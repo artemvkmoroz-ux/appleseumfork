@@ -84,9 +84,9 @@ export function useInstallation(shareId: () => string) {
     }
   }
 
-  function start(source: string) {
+  function start(source: string, lang?: string) {
     const next = installationTrace()
-    const link = installationLink(source, next)
+    const link = installationLink(source, next, lang)
     controller?.abort()
     poll.stop()
     warningTimer.stop()

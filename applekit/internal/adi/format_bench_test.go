@@ -69,7 +69,7 @@ func BenchmarkProvisioningComplete(b *testing.B) {
 	b.Run("idms", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			p, err := BeginIdms(d.Uuid, d.Idms.Spim, at)
+			p, err := beginIdmsDeterministic(d.Uuid, d.Idms.Spim, at)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -84,7 +84,7 @@ func BenchmarkProvisioningComplete(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			state, _ := NewAmd(d.Uuid)
-			p, err := state.BeginAmd(d.Amd.Spim, at)
+			p, err := state.beginAmdDeterministic(d.Amd.Spim, at)
 			if err != nil {
 				b.Fatal(err)
 			}

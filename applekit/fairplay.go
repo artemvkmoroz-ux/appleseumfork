@@ -64,9 +64,6 @@ func (a *Authenticator) FetchFairPlayKeys(ctx context.Context, c *Client, machin
 	if c == nil || c.s == nil || c.s.Client == nil {
 		return FairPlayAccountKeys{}, errors.New("fairplay: nil client")
 	}
-	if strings.TrimSpace(machineName) == "" {
-		machineName = "Mac"
-	}
 	secrets, err := c.SessionSecrets()
 	if err != nil {
 		return FairPlayAccountKeys{}, err
@@ -226,6 +223,15 @@ func SelectSynthesizeKey(keys []FairPlayKey) (FairPlayKey, bool) {
 		}
 	}
 	return best, found
+}
+
+// SinfSelector extracts the 32-bit FairPlay user selector and key generation from rawSinf.
+func SinfSelector(rawSinf []byte) (user, keyId uint32, err error) {
+	sinf, err := fairplay.ParseSinf(rawSinf)
+	if err != nil {
+		return 0, 0, err
+	}
+	return binary.BigEndian.Uint32(sinf.Field("user")), binary.BigEndian.Uint32(sinf.Field("key ")), nil
 }
 
 // SinfRecipe holds the account-neutral FairPlay ingredients required to synthesize a SINF record.

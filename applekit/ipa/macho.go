@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"time"
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/fairplay"
 )
@@ -66,13 +67,14 @@ type machoVerifyProbe struct {
 	pages         []machoPageSample
 }
 
-func inspectMachoSignature(r io.Reader, roots *x509.CertPool, hasCodeResources, hasProfile bool, infoPlistRaw, codeResourcesRaw []byte) (CodeSignDetails, *machoVerifyProbe, error) {
+func inspectMachoSignature(r io.Reader, roots *x509.CertPool, hasCodeResources bool, profile parsedProfile, infoPlistRaw, codeResourcesRaw []byte, now time.Time) (CodeSignDetails, *machoVerifyProbe, error) {
 	const fatArchSize = 20
 	const fatArch64Size = 32
 	details := CodeSignDetails{
 		HasCodeResources:       hasCodeResources,
-		HasProvisioningProfile: hasProfile,
+		HasProvisioningProfile: profile.present,
 	}
+	applyProfileDetails(&details, profile, false, now)
 	var head [8]byte
 	if _, err := io.ReadFull(r, head[:]); err != nil {
 		return details, nil, err
@@ -146,7 +148,7 @@ func inspectMachoSignature(r io.Reader, roots *x509.CertPool, hasCodeResources, 
 		return details, nil, err
 	}
 
-	verified, probe := verifyCodeSignatureBlob(sigBlob, roots, hasCodeResources, hasProfile, layout, sliceOffset, sampled, infoPlistRaw, codeResourcesRaw)
+	verified, probe := verifyCodeSignatureBlob(sigBlob, roots, hasCodeResources, profile, layout, sliceOffset, sampled, infoPlistRaw, codeResourcesRaw, now)
 	return verified, probe, nil
 }
 

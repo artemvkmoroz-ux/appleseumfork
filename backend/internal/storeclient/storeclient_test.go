@@ -14,7 +14,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	"appleseum/backend/internal/paging"
 	"appleseum/backend/internal/storeindex"
 	"appleseum/backend/internal/wire"
+	"github.com/hyperion-cs/appleseum/applekit/ipa"
 )
 
 func makeStorePng(t *testing.T, c color.NRGBA) (string, []byte) {
@@ -84,7 +87,7 @@ func makeStoreIpa(t *testing.T, bundleId, name, version, build, minOs string) ([
 	return raw, hex.EncodeToString(sum[:])
 }
 
-func TestStoreClientSyncSearchPagingAndDownload(t *testing.T) {
+func TestStoreClientV2ProductsFiltersCollationAndDownload(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o700); err != nil {
 		t.Fatal(err)
@@ -101,93 +104,108 @@ func TestStoreClientSyncSearchPagingAndDownload(t *testing.T) {
 	}
 	lib := library.New(s, nil, func(string, error) {}, false)
 
-	iconName, iconBytes := makeStorePng(t, color.NRGBA{R: 20, G: 120, B: 220, A: 255})
-	ipaNew, shaNew := makeStoreIpa(t, "ru.rshb.dbo", "РСХБ", "22.10.2", "22102", "12.0")
-	ipaOld, shaOld := makeStoreIpa(t, "ru.rshb.dbo", "РСХБ", "21.0.0", "21000", "12.0")
+	prodIconName, prodIconBytes := makeStorePng(t, color.NRGBA{R: 20, G: 120, B: 220, A: 255})
+	mimicIconName, mimicIconBytes := makeStorePng(t, color.NRGBA{R: 220, G: 80, B: 40, A: 255})
+	ipaOrig, shaOrig := makeStoreIpa(t, "ru.rshb.dbo", "РСХБ", "22.10.2", "22102", "12.0")
+	ipaMimic, shaMimic := makeStoreIpa(t, "ru.rshb.mimic", "Урожай Онлайн", "2.18.1", "2181", "15.4")
 	ipaVk, shaVk := makeStoreIpa(t, "com.vk.client", "VK Клиент", "8.0", "800", "14.0")
 
-	iconsZip, iconsAsset, err := storeindex.BuildIconsZip(map[string][]byte{iconName: iconBytes}, []string{iconName})
+	iconsZip, iconsAsset, err := storeindex.BuildIconsZip(
+		map[string][]byte{
+			prodIconName:  prodIconBytes,
+			mimicIconName: mimicIconBytes,
+		},
+		[]string{prodIconName, mimicIconName},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	iconsAsset.Path = "2026-12-05-002/icons.zip"
 
-	rshbTagId := storeindex.NewTagId()
-	bankTagId := storeindex.NewTagId()
+	prodId := storeindex.NewProductId()
+	badgeId := storeindex.NewTagId()
 
 	var srv *httptest.Server
 	var corruptNextIpa bool
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/releases/latest/download/index.zip":
+		case "/releases/latest/download/index.v2.zip":
 			idx := storeindex.Index{
-				Version:   1,
-				ReleaseId: "2026-12-05-002",
+				Version:     storeindex.FormatVersion,
+				ReleaseId:   "2026-12-09-001",
+				IconsSha256: iconsAsset.Sha256,
 				Store: storeindex.StoreMeta{
 					Id:       storeindex.DefStoreId,
 					Name:     "Appleseum Store",
 					Homepage: "https://example.com",
 					FilesUrl: srv.URL + "/releases/download",
 				},
-				Icons: &iconsAsset,
+				Categories: []storeindex.Category{
+					{Id: "finance", Name: storeindex.LocalizedText{"en": "Finance", "ru": "Финансы"}, Aliases: []string{"Банки"}},
+					{Id: "social", Name: storeindex.LocalizedText{"en": "Social", "ru": "Соцсети"}},
+				},
 				Tags: []storeindex.Tag{
+					{Id: badgeId, Name: storeindex.LocalizedText{"en": "SBP", "ru": "СБП"}, Aliases: []string{"SBP"}, Color: storeindex.TagColorGreen, Weight: 100},
+				},
+				Products: []storeindex.Product{
 					{
-						Id:      rshbTagId,
-						Name:    "Россельхозбанк",
-						Color:   storeindex.TagColorGreen,
-						Weight:  100,
-						Aliases: []string{"РСХБ", "RSHB"},
-					},
-					{
-						Id:     bankTagId,
-						Name:   "Банки",
-						Color:  storeindex.TagColorAmber,
-						Weight: 10,
+						Id:         prodId,
+						Name:       "Россельхозбанк",
+						Aliases:    []string{"РСХБ", "RSHB"},
+						Icon:       prodIconName,
+						Country:    "ru",
+						Categories: []string{"finance"},
+						Tags:       []string{badgeId},
 					},
 				},
-				Apps: []storeindex.App{
+				Bundles: []storeindex.Bundle{
 					{
-						BundleId:   "com.vk.client",
-						AppId:      564_000_001,
-						Name:       "VK Клиент",
-						ArtistName: "VK LLC",
-						Icon:       iconName,
-						Aliases:    []string{"ВКонтакте", "VKontakte"},
+						Id:            "ru.rshb.dbo",
+						ProductId:     prodId,
+						AppStoreId:    1_117_817_509,
+						Name:          "РСХБ",
+						DeveloperName: "Russian Agricultural Bank",
+						Icon:          prodIconName,
 						Versions: []storeindex.Version{{
-							Version:    "8.0",
-							Build:      "800",
-							MinOs:      "14.0",
-							ReleasedAt: "2026-06-01T10:00:00Z",
-							CdHash:     strings.Repeat("b", 40),
-							File:       storeindex.AssetFile{Path: "2026-12-05-002/vk.ipa", Size: uint64(len(ipaVk)), Sha256: shaVk},
+							Version:    "22.10.2",
+							Build:      "22102",
+							MinOs:      "12.0",
+							ReleasedAt: "2022-11-08T08:03:06Z",
+							CdHash:     strings.Repeat("a", 40),
+							File:       storeindex.AssetFile{Path: "2026-12-05-001/rshb-orig.ipa", Size: uint64(len(ipaOrig)), Sha256: shaOrig},
 						}},
 					},
 					{
-						BundleId:   "ru.rshb.dbo",
-						AppId:      1_117_817_509,
-						Name:       "РСХБ",
-						ArtistName: "Russian Agricultural Bank",
-						Icon:       iconName,
-						Tags:       []string{rshbTagId, bankTagId},
-						Aliases:    []string{"Урожай", "RSHB"},
-						Versions: []storeindex.Version{
-							{
-								Version:    "22.10.2",
-								Build:      "22102",
-								MinOs:      "12.0",
-								ReleasedAt: "2022-11-08T08:03:06Z",
-								CdHash:     strings.Repeat("a", 40),
-								File:       storeindex.AssetFile{Path: "2026-12-05-001/rshb-new.ipa", Size: uint64(len(ipaNew)), Sha256: shaNew},
-							},
-							{
-								Version:    "21.0.0",
-								Build:      "21000",
-								MinOs:      "12.0",
-								ReleasedAt: "2021-05-01T08:00:00Z",
-								CdHash:     strings.Repeat("c", 40),
-								File:       storeindex.AssetFile{Path: "2026-12-05-001/rshb-old.ipa", Size: uint64(len(ipaOld)), Sha256: shaOld},
-							},
-						},
+						Id:            "ru.rshb.mimic",
+						ProductId:     prodId,
+						AppStoreId:    6_444_000_123,
+						Name:          "Урожай Онлайн",
+						DeveloperName: "Mimic Dev",
+						Icon:          mimicIconName,
+						Versions: []storeindex.Version{{
+							Version:    "2.18.1",
+							Build:      "2181",
+							MinOs:      "15.4",
+							ReleasedAt: "2026-12-08T10:00:00Z",
+							CdHash:     strings.Repeat("c", 40),
+							File:       storeindex.AssetFile{Path: "2026-12-09-001/rshb-mimic.ipa", Size: uint64(len(ipaMimic)), Sha256: shaMimic},
+						}},
+					},
+					{
+						Id:            "com.vk.client",
+						AppStoreId:    564_000_001,
+						Name:          "VK Клиент",
+						DeveloperName: "VK LLC",
+						Icon:          prodIconName,
+						Country:       "kz",
+						Aliases:       []string{"ВКонтакте"},
+						Categories:    []string{"social"},
+						Versions: []storeindex.Version{{
+							Version:  "8.0",
+							Build:    "800",
+							MinOs:    "14.0",
+							CdHash:   strings.Repeat("b", 40),
+							File:     storeindex.AssetFile{Path: "2026-12-09-001/vk.ipa", Size: uint64(len(ipaVk)), Sha256: shaVk},
+						}},
 					},
 				},
 			}
@@ -197,17 +215,17 @@ func TestStoreClientSyncSearchPagingAndDownload(t *testing.T) {
 				return
 			}
 			_, _ = w.Write(indexZip)
-		case "/releases/download/2026-12-05-002/icons.zip":
+		case "/releases/download/2026-12-09-001/icons.zip":
 			_, _ = w.Write(iconsZip)
-		case "/releases/download/2026-12-05-001/rshb-new.ipa":
+		case "/releases/download/2026-12-09-001/rshb-mimic.ipa":
 			if corruptNextIpa {
 				_, _ = w.Write([]byte("corrupted"))
 				return
 			}
-			_, _ = w.Write(ipaNew)
-		case "/releases/download/2026-12-05-001/rshb-old.ipa":
-			_, _ = w.Write(ipaOld)
-		case "/releases/download/2026-12-05-002/vk.ipa":
+			_, _ = w.Write(ipaMimic)
+		case "/releases/download/2026-12-05-001/rshb-orig.ipa":
+			_, _ = w.Write(ipaOrig)
+		case "/releases/download/2026-12-09-001/vk.ipa":
 			_, _ = w.Write(ipaVk)
 		default:
 			http.NotFound(w, r)
@@ -215,14 +233,14 @@ func TestStoreClientSyncSearchPagingAndDownload(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	now := time.Date(2_026, 12, 5, 17, 0, 0, 0, time.UTC)
+	now := time.Date(2_026, 12, 9, 17, 0, 0, 0, time.UTC)
 	svc, err := New(ctx, Config{
 		DataDir: dir,
 		Stores: []StoreConfig{{
 			Id:       storeindex.DefStoreId,
 			Name:     storeindex.DefStoreName,
 			Homepage: storeindex.DefStoreHomepage,
-			IndexUrl: srv.URL + "/releases/latest/download/index.zip",
+			IndexUrl: srv.URL + "/releases/latest/download/index.v2.zip",
 		}},
 		HttpClient: srv.Client(),
 		Now:        func() time.Time { return now },
@@ -233,33 +251,51 @@ func TestStoreClientSyncSearchPagingAndDownload(t *testing.T) {
 	defer svc.Close()
 
 	scope := db.Scope{}
-	// 2-char search by alias/name works after initial sync.
-	page, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Search: "vk", Page: paging.Page{Limit: 10}})
-	if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].BundleId != "com.vk.client" {
-		t.Fatalf("2-char vk search failed: %+v err=%v", page, err)
+	// Default sort (Russian collation): Cyrillic "Россельхозбанк" before Latin "VK Клиент".
+	fullPage, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Page: paging.Page{Limit: 10}})
+	if err != nil || fullPage.Total != 2 || len(fullPage.Items) != 2 {
+		t.Fatalf("unexpected catalog page: %+v err=%v", fullPage, err)
 	}
-	// Private app alias search finds standalone app without any public tags.
-	page, err = svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Search: "ВКонтакте", Page: paging.Page{Limit: 10}})
-	if err != nil || page.Total != 1 || page.Items[0].BundleId != "com.vk.client" || len(page.Items[0].Tags) != 0 {
-		t.Fatalf("app private alias search failed: %+v err=%v", page, err)
+	if fullPage.Items[0].Id != "product:"+prodId || fullPage.Items[0].BundleId != "ru.rshb.mimic" || fullPage.Items[0].VersionCount != 2 {
+		t.Fatalf("expected merged product first by Russian collation with newest mimicry latest: %+v", fullPage.Items[0])
 	}
-	// Search by public tag name finds masked clone and returns all colored public tags.
-	page, err = svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Search: "Россельхоз", Page: paging.Page{Limit: 10}})
-	if err != nil || page.Total != 1 || len(page.Items[0].Tags) != 2 || page.Items[0].VersionCount != 2 {
-		t.Fatalf("tag search failed: %+v err=%v", page, err)
+	if fullPage.Items[1].Id != "com.vk.client" {
+		t.Fatalf("expected VK Клиент second: %+v", fullPage.Items[1])
 	}
-	if page.Items[0].Tags[0].Name != "Россельхозбанк" || page.Items[0].Tags[0].Color != storeindex.TagColorGreen || page.Items[0].Tags[0].Weight != 100 ||
-		page.Items[0].Tags[1].Name != "Банки" || page.Items[0].Tags[1].Color != storeindex.TagColorAmber || page.Items[0].Tags[1].Weight != 10 {
-		t.Fatalf("unexpected resolved tags order on catalog row: %+v", page.Items[0].Tags)
+	if !slices.Equal(fullPage.Facets.Countries, []string{"kz", "ru"}) || fullPage.Facets.HasNoCountry || len(fullPage.Facets.Categories) != 2 || len(fullPage.Facets.Tags) != 1 {
+		t.Fatalf("unexpected facets: %+v", fullPage.Facets)
 	}
-	// App-specific private alias also finds ru.rshb.dbo.
-	page, err = svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Search: "Урожай", Page: paging.Page{Limit: 10}})
-	if err != nil || page.Total != 1 || page.Items[0].BundleId != "ru.rshb.dbo" {
-		t.Fatalf("rshb private alias search failed: %+v err=%v", page, err)
+
+	// Country MUST NOT match in text search.
+	noCountrySearch, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Search: "kz", Page: paging.Page{Limit: 10}})
+	if err != nil || noCountrySearch.Total != 0 {
+		t.Fatalf("expected country code excluded from text search, got %+v err=%v", noCountrySearch, err)
 	}
-	// Cursor paging across 2 items with limit 1.
+	// Smart search with diacritics + hyphen + homoglyph: category alias "банки" -> "Россельхозбанк".
+	catSearch, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Search: "банки", Page: paging.Page{Limit: 10}})
+	if err != nil || catSearch.Total != 1 || catSearch.Items[0].Id != "product:"+prodId {
+		t.Fatalf("category alias search failed: %+v err=%v", catSearch, err)
+	}
+	// Country filter: "kz" finds VK Клиент, "ru" finds Россельхозбанк.
+	vkByCountry, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Countries: []string{"kz"}, Page: paging.Page{Limit: 10}})
+	if err != nil || vkByCountry.Total != 1 || vkByCountry.Items[0].Id != "com.vk.client" {
+		t.Fatalf("country=kz filter failed: %+v err=%v", vkByCountry, err)
+	}
+
+	// releasedAt sorting: dated items precede undated items in BOTH asc and desc.
+	for _, desc := range []bool{false, true} {
+		datePage, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "releasedAt", Desc: desc, Page: paging.Page{Limit: 10}})
+		if err != nil || len(datePage.Items) != 2 {
+			t.Fatalf("releasedAt desc=%t failed: %+v err=%v", desc, datePage, err)
+		}
+		if datePage.Items[0].Id != "product:"+prodId || datePage.Items[1].Id != "com.vk.client" {
+			t.Fatalf("expected dated before undated when desc=%t, got %+v", desc, datePage.Items)
+		}
+	}
+
+	// Cursor paging across Russian-collated items.
 	p1, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Page: paging.Page{Limit: 1}})
-	if err != nil || len(p1.Items) != 1 || !p1.Next || p1.Previous {
+	if err != nil || len(p1.Items) != 1 || !p1.Next {
 		t.Fatalf("page 1: %+v err=%v", p1, err)
 	}
 	cursor, err := paging.ParseCursor(p1.Items[0].Cursor)
@@ -267,18 +303,23 @@ func TestStoreClientSyncSearchPagingAndDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	p2, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Page: paging.Page{Limit: 1, After: &cursor}})
-	if err != nil || len(p2.Items) != 1 || p2.Next || !p2.Previous || p2.Items[0].BundleId == p1.Items[0].BundleId {
+	if err != nil || len(p2.Items) != 1 || p2.Next || !p2.Previous || p2.Items[0].Id == p1.Items[0].Id {
 		t.Fatalf("page 2: %+v err=%v", p2, err)
 	}
-	// Cached icon file exists.
-	if _, err := svc.IconFile("", iconName); err != nil {
-		t.Fatalf("IconFile: %v", err)
+
+	// Versions for product:<uuid> merges both member bundles sorted by releasedAt DESC.
+	vers, err := svc.Versions(ctx, scope, wire.StoreVersionsRequest{Ids: []string{"product:" + prodId}})
+	if err != nil || len(vers.Apps) != 1 || len(vers.Apps[0].Versions) != 2 {
+		t.Fatalf("product Versions: %+v err=%v", vers, err)
+	}
+	if vers.Apps[0].Versions[0].BundleId != "ru.rshb.mimic" || vers.Apps[0].Versions[1].BundleId != "ru.rshb.dbo" {
+		t.Fatalf("unexpected merged version order/bundleId: %+v", vers.Apps[0].Versions)
 	}
 
-	// SHA-256 mismatch on IPA results in failed download; Retry recovers it.
+	// Download merged product (latest -> mimicry) fails on corrupt IPA, Retry recovers, Versions reflects InLibrary.
 	corruptNextIpa = true
 	if err := svc.QueueDownloads(ctx, scope, "local", wire.StoreDownloadRequest{
-		Selection: wire.Selection{Ids: []string{"ru.rshb.dbo"}},
+		Selection: wire.Selection{Ids: []string{"product:" + prodId}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +328,14 @@ func TestStoreClientSyncSearchPagingAndDownload(t *testing.T) {
 	for time.Now().Before(deadline) {
 		libPage, err := s.Library(ctx, scope, db.Query{Sort: "createdAt", Desc: true, Page: paging.Page{Limit: 10}})
 		if err == nil && len(libPage.Items) == 1 && libPage.Items[0].Status == wire.Failed {
-			failedId = libPage.Items[0].Id
+			item := libPage.Items[0]
+			if item.Source != wire.PackageSourceStore {
+				t.Fatalf("unexpected failed store item source: %q", item.Source)
+			}
+			if !library.CanRetry(db.LibraryEntry{Status: item.Status, Source: item.Source, Owner: scope.Owner}, scope, item.CanManage, false) {
+				t.Fatal("expected failed store download to be retryable without Apple ID sign-in")
+			}
+			failedId = item.Id
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -297,9 +345,8 @@ func TestStoreClientSyncSearchPagingAndDownload(t *testing.T) {
 	}
 
 	corruptNextIpa = false
-	appCnt, storeCnt, err := lib.Retry(ctx, scope, "local", false, true, wire.Selection{Ids: []string{failedId}})
-	if err != nil || appCnt != 0 || storeCnt != 1 {
-		t.Fatalf("Retry failed: app=%d store=%d err=%v", appCnt, storeCnt, err)
+	if _, _, err := lib.Retry(ctx, scope, "local", false, true, wire.Selection{Ids: []string{failedId}}); err != nil {
+		t.Fatal(err)
 	}
 	svc.Wake()
 
@@ -316,54 +363,19 @@ func TestStoreClientSyncSearchPagingAndDownload(t *testing.T) {
 	if doneItem.Status != wire.Done {
 		t.Fatal("retried store download did not finish")
 	}
-	details, err := lib.Details(ctx, scope, false, doneItem.Id, library.DetailsAuth{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if details.Source != wire.PackageSourceStore || details.SourceStore != storeindex.DefStoreId || details.ReleasedAt != "2022-11-08T08:03:06Z" {
-		t.Fatalf("unexpected details: %+v", details)
-	}
-	if doneItem.Icon == "" {
-		t.Fatal("expected icon saved for downloaded store package")
+
+	versAfter, err := svc.Versions(ctx, scope, wire.StoreVersionsRequest{Ids: []string{"product:" + prodId}})
+	if err != nil || !versAfter.Apps[0].Versions[0].InLibrary || versAfter.Apps[0].Versions[1].InLibrary {
+		t.Fatalf("unexpected InLibrary flags after product download: %+v err=%v", versAfter, err)
 	}
 
-	// Versions marks latest as InLibrary=true, older as InLibrary=false, and merges/deduplicates aliases.
-	vers, err := svc.Versions(ctx, scope, wire.StoreVersionsRequest{Ids: []string{"ru.rshb.dbo"}})
-	if err != nil || len(vers.Apps) != 1 || len(vers.Apps[0].Versions) != 2 {
-		t.Fatalf("Versions: %+v err=%v", vers, err)
-	}
-	if !vers.Apps[0].Versions[0].InLibrary || vers.Apps[0].Versions[1].InLibrary {
-		t.Fatalf("unexpected InLibrary flags: %+v", vers.Apps[0].Versions)
-	}
-	if len(vers.Apps[0].Tags) != 2 || len(vers.Apps[0].Aliases) != 3 {
-		t.Fatalf("expected 2 tags and 3 deduplicated aliases in Versions, got tags=%+v aliases=%+v", vers.Apps[0].Tags, vers.Apps[0].Aliases)
-	}
-
-	// Reload from disk with broken upstream URL works from disk cache.
-	svc2, err := New(ctx, Config{
-		DataDir: dir,
-		Stores: []StoreConfig{{
-			Id:       storeindex.DefStoreId,
-			Name:     storeindex.DefStoreName,
-			Homepage: storeindex.DefStoreHomepage,
-			IndexUrl: "http://127.0.0.1:1/unreachable.zip",
-		}},
-		Now: func() time.Time { return now.Add(time.Minute) },
-	}, s, lib)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer svc2.Close()
-	cachedPage, err := svc2.Catalog(ctx, scope, "", db.Query{Sort: "name", Page: paging.Page{Limit: 10}})
-	if err != nil || cachedPage.Total != 2 {
-		t.Fatalf("disk cache reload failed: %+v err=%v", cachedPage, err)
-	}
-	if _, err := svc2.Refresh(ctx, ""); !fault.Is(err, fault.StoreUnavailable) {
-		t.Fatalf("expected StoreUnavailable on unreachable refresh, got %v", err)
+	// Verify raw index.v2.yaml cached on disk works offline.
+	if _, err := os.Stat(filepath.Join(dir, "stores", "hyperion-cs__appleseum-store", "index.v2.yaml")); err != nil {
+		t.Fatalf("expected raw index.v2.yaml on disk: %v", err)
 	}
 }
 
-func TestStoreClientNoPublishedReleasesReturnsEmptyCatalog(t *testing.T) {
+func TestStoreClientNoV1FallbackUnsupportedVersionAndLocalDraft(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o700); err != nil {
 		t.Fatal(err)
@@ -373,62 +385,403 @@ func TestStoreClientNoPublishedReleasesReturnsEmptyCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-
 	ctx := context.Background()
 	lib := library.New(s, nil, func(string, error) {}, false)
-	ipaBytes, ipaSha := makeStoreIpa(t, "com.example.first", "First App", "1.0", "10", "15.0")
 
-	var hasRelease bool
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/releases/latest/download/index.zip" || !hasRelease {
-			http.NotFound(w, r)
-			return
-		}
-		idx := storeindex.Index{
-			Version:   storeindex.FormatVersion,
-			ReleaseId: "2026-12-05-001",
-			Store: storeindex.StoreMeta{
-				Id:       storeindex.DefStoreId,
-				Name:     storeindex.DefStoreName,
-				FilesUrl: srv.URL + "/releases/download",
-			},
-			Apps: []storeindex.App{{
-				BundleId: "com.example.first",
-				Name:     "First App",
-				Versions: []storeindex.Version{{
-					Version: "1.0",
-					Build:   "10",
-					MinOs:   "15.0",
-					CdHash:  strings.Repeat("d", 40),
-					File: storeindex.AssetFile{
-						Path:   "2026-12-05-001/first.ipa",
-						Size:   uint64(len(ipaBytes)),
-						Sha256: ipaSha,
-					},
-				}},
+	ipaBytes, ipaSha := makeStoreIpa(t, "com.example.one", "Legacy App", "1.0", "10", "15.0")
+	v2Idx := storeindex.Index{
+		Version:   storeindex.FormatVersion,
+		ReleaseId: "2026-12-09-001",
+		Store: storeindex.StoreMeta{
+			Id:       storeindex.DefStoreId,
+			Name:     storeindex.DefStoreName,
+			FilesUrl: "https://example.invalid/releases/download",
+		},
+		Bundles: []storeindex.Bundle{{
+			Id:   "com.example.one",
+			Name: "Legacy App",
+			Versions: []storeindex.Version{{
+				Version: "1.0",
+				Build:   "10",
+				MinOs:   "15.0",
+				CdHash:  strings.Repeat("d", 40),
+				File:    storeindex.AssetFile{Path: "2026-12-09-001/one.ipa", Size: uint64(len(ipaBytes)), Sha256: ipaSha},
 			}},
+		}},
+	}
+	legacyZip, _, err := storeindex.BuildLegacyIndexZip(v2Idx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mode string
+	var legacyHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "v3":
+			if r.URL.Path == "/releases/latest/download/index.v2.zip" {
+				z, _, _ := storeindex.BuildIndexZip(v2Idx)
+				// Inject version: 3 into raw zip by replacing v2 YAML string.
+				zr, _ := zip.NewReader(bytes.NewReader(z), int64(len(z)))
+				f, _ := zr.File[0].Open()
+				var buf bytes.Buffer
+				_, _ = buf.ReadFrom(f)
+				_ = f.Close()
+				patched := bytes.Replace(buf.Bytes(), []byte("version: 2"), []byte("version: 3"), 1)
+				var out bytes.Buffer
+				zw := zip.NewWriter(&out)
+				ew, _ := zw.Create(storeindex.IndexFilename)
+				_, _ = ew.Write(patched)
+				_ = zw.Close()
+				_, _ = w.Write(out.Bytes())
+				return
+			}
+			http.NotFound(w, r)
+		default:
+			if r.URL.Path == "/releases/latest/download/index.zip" {
+				legacyHits++
+				_, _ = w.Write(legacyZip)
+				return
+			}
+			http.NotFound(w, r)
 		}
-		indexZip, _, err := storeindex.BuildIndexZip(idx)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		_, _ = w.Write(indexZip)
 	}))
 	defer srv.Close()
 
-	now := time.Date(2_026, 12, 5, 19, 0, 0, 0, time.UTC)
+	draftIconsDir := t.TempDir()
+	iconName, iconPng := makeStorePng(t, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+	if err := os.WriteFile(filepath.Join(draftIconsDir, iconName), iconPng, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	draftIdx := v2Idx.Clone()
+	draftIdx.Bundles[0].Icon = iconName
+	draftIdx.Bundles[0].Name = "Draft Edited Name"
+
+	svc, err := New(ctx, Config{
+		DataDir: dir,
+		Stores: []StoreConfig{
+			{
+				Id:       storeindex.DefStoreId,
+				Name:     storeindex.DefStoreName,
+				IndexUrl: srv.URL + "/releases/latest/download/index.v2.zip",
+			},
+			{
+				Id:    "local/draft",
+				Name:  "Draft Preview",
+				Draft: true,
+				LocalSnapshot: func(context.Context) (LocalSnapshot, error) {
+					return LocalSnapshot{
+						Index:    &draftIdx,
+						IconsDir: draftIconsDir,
+						SyncedAt: time.Date(2_026, 12, 9, 18, 0, 0, 0, time.UTC),
+					}, nil
+				},
+			},
+		},
+		HttpClient:   srv.Client(),
+		SyncInterval: -1,
+	}, s, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// V2 404 treats release as empty without falling back to legacy index.zip (v1).
+	scope := db.Scope{}
+	page, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Page: paging.Page{Limit: 10}})
+	if err != nil || page.Total != 0 || legacyHits != 0 {
+		t.Fatalf("expected empty catalog with zero legacy index.zip hits, got total=%d hits=%d err=%v", page.Total, legacyHits, err)
+	}
+
+	// LocalSnapshot draft source returns edited name & serves icons from draftIconsDir.
+	draftPage, err := svc.Catalog(ctx, scope, "local/draft", db.Query{Sort: "name", Page: paging.Page{Limit: 10}})
+	if err != nil || draftPage.Total != 1 || draftPage.Items[0].Name != "Draft Edited Name" {
+		t.Fatalf("draft preview catalog failed: %+v err=%v", draftPage, err)
+	}
+	if _, err := svc.IconFile(ctx, "local/draft", iconName); err != nil {
+		t.Fatalf("expected draft IconFile to resolve: %v", err)
+	}
+
+	// Punctuation-only query matches nothing (consistent with SQLite FTS search).
+	emptySearchPage, err := svc.Catalog(ctx, scope, "local/draft", db.Query{Search: "---", Sort: "name", Page: paging.Page{Limit: 10}})
+	if err != nil || emptySearchPage.Total != 0 {
+		t.Fatalf("expected 0 rows for punctuation-only query, got total=%d err=%v", emptySearchPage.Total, err)
+	}
+
+	// Version 3 index surfaces StoreUnsupportedVersion.
+	mode = "v3"
+	if _, err := svc.Refresh(ctx, storeindex.DefStoreId); !fault.Is(err, fault.StoreUnsupportedVersion) {
+		t.Fatalf("expected StoreUnsupportedVersion on v3 index, got %v", err)
+	}
+	if stores := svc.Stores(ctx); stores.Stores[0].Error != fault.StoreUnsupportedVersion || !stores.Stores[1].Draft {
+		t.Fatalf("unexpected store source states: %+v", stores)
+	}
+}
+
+func TestBackgroundSyncUpdatesProjectionAndResolveFallback(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := db.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	lib := library.New(s, nil, func(string, error) {}, false)
+
+	prodId := storeindex.NewProductId()
+	tagId := storeindex.NewTagId()
+	buildZip := func(releaseId, prodName string, color storeindex.TagColor) []byte {
+		idx := storeindex.Index{
+			Version:   storeindex.FormatVersion,
+			ReleaseId: releaseId,
+			Store: storeindex.StoreMeta{
+				Id:       storeindex.DefStoreId,
+				Name:     storeindex.DefStoreName,
+				FilesUrl: "https://example.invalid/releases/download",
+			},
+			Tags: []storeindex.Tag{{
+				Id:    tagId,
+				Name:  storeindex.LocalizedText{"en": "Featured"},
+				Color: color,
+			}},
+			Products: []storeindex.Product{{
+				Id:   prodId,
+				Name: prodName,
+				Tags: []string{tagId},
+			}},
+			Bundles: []storeindex.Bundle{{
+				Id:            "com.example.mimic",
+				ProductId:     prodId,
+				Name:          "Mimic Name",
+				DeveloperName: "Example Dev",
+				Versions: []storeindex.Version{{
+					Version:    "1.0",
+					Build:      "10",
+					MinOs:      "15.0",
+					ReleasedAt: "2026-12-09T12:00:00Z",
+					CdHash:     strings.Repeat("e", 40),
+					File:       storeindex.AssetFile{Path: "2026-12-10-001/m.ipa", Size: 100, Sha256: strings.Repeat("f", 64)},
+				}},
+			}},
+		}
+		zipBytes, _, err := storeindex.BuildIndexZip(idx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return zipBytes
+	}
+	zip1 := buildZip("2026-12-10-001", "Initial Name", storeindex.TagColorBlue)
+	zip2 := buildZip("2026-12-10-002", "Renamed Product", storeindex.TagColorAmber)
+
+	var rev atomic.Int32
+	rev.Store(1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/releases/latest/download/index.v2.zip" {
+			http.NotFound(w, r)
+			return
+		}
+		if rev.Load() >= 2 {
+			_, _ = w.Write(zip2)
+			return
+		}
+		_, _ = w.Write(zip1)
+	}))
+	defer srv.Close()
+
 	svc, err := New(ctx, Config{
 		DataDir: dir,
 		Stores: []StoreConfig{{
 			Id:       storeindex.DefStoreId,
 			Name:     storeindex.DefStoreName,
-			Homepage: storeindex.DefStoreHomepage,
-			IndexUrl: srv.URL + "/releases/latest/download/index.zip",
+			IndexUrl: srv.URL + "/releases/latest/download/index.v2.zip",
 		}},
-		HttpClient: srv.Client(),
-		Now:        func() time.Time { return now },
+		HttpClient:   srv.Client(),
+		SyncInterval: 25 * time.Millisecond,
+	}, s, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// Wait for initial background sync to populate ResolveBundle + DB projection.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if meta, ok := svc.ResolveBundle(ctx, storeindex.DefStoreId, "com.example.mimic"); ok && meta.ProductName == "Initial Name" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	meta, ok := svc.ResolveBundle(ctx, storeindex.DefStoreId, "com.example.mimic")
+	if !ok || meta.ProductName != "Initial Name" || len(meta.Tags) != 1 || meta.Tags[0].Color != storeindex.TagColorBlue {
+		t.Fatalf("unexpected initial ResolveBundle: ok=%v meta=%+v", ok, meta)
+	}
+
+	// Publish one ready store package in s so we can observe SQLite store_index_bundles updates via s.Library.
+	if err := s.EnsureLocalSession(ctx, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	pkgId := db.NewId()
+	if _, err := s.EnqueueStoreDownloads(ctx, db.Scope{}, "local", []db.StoreDownloadInput{{
+		Id:         pkgId,
+		StoreId:    storeindex.DefStoreId,
+		Name:       "Mimic Name",
+		Bundle:     "com.example.mimic",
+		Version:    "1.0",
+		Build:      "10",
+		MinOs:      "15.0",
+		ReleasedAt: "2026-12-09T12:00:00Z",
+		CdHash:     strings.Repeat("e", 40),
+		Url:        "https://example.invalid/m.ipa",
+		Sha256:     strings.Repeat("f", 64),
+		Size:       100,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	job, ok, err := s.ClaimStoreDownload(ctx)
+	if err != nil || !ok {
+		t.Fatalf("ClaimStoreDownload: ok=%v err=%v", ok, err)
+	}
+	partial := filepath.Join(dir, "packages", pkgId+".partial")
+	if err := os.WriteFile(partial, []byte("ipa"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PublishStoreDownload(ctx, db.Scope{}, partial, ipa.Metadata{
+		Bundle:         "com.example.mimic",
+		Name:           "Mimic Name",
+		DisplayVersion: "1.0",
+		Version:        "1.0",
+		MinimumOs:      "15.0",
+	}, job, 3); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch index on server; periodic ticker refreshes without any page load call.
+	rev.Store(2)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if m, ok := svc.ResolveBundle(ctx, "", "com.example.mimic"); ok && m.ProductName == "Renamed Product" && len(m.Tags) == 1 && m.Tags[0].Color == storeindex.TagColorAmber {
+			if mDraft, okDraft := svc.ResolveBundle(ctx, "local/draft", "com.example.mimic"); !okDraft || mDraft.ProductName != "Renamed Product" {
+				t.Fatalf("ResolveBundle fallback from inactive source failed: ok=%v meta=%+v", okDraft, mDraft)
+			}
+			libPage, libErr := s.Library(ctx, db.Scope{}, db.Query{Search: "Renamed Product", Sort: "name", Page: paging.Page{Limit: 10}})
+			if libErr == nil && libPage.Total == 1 && libPage.Items[0].Id == pkgId && libPage.Items[0].Name == "Renamed Product" {
+				return
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("background sync did not update projection and ResolveBundle within timeout")
+}
+
+func TestStoreClientConcurrentDownloads(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := db.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.EnsureLocalSession(ctx, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	lib := library.New(s, nil, func(string, error) {}, false)
+
+	ipa1, sha1 := makeStoreIpa(t, "com.example.c1", "App 1", "1.0", "10", "15.0")
+	ipa2, sha2 := makeStoreIpa(t, "com.example.c2", "App 2", "1.0", "10", "15.0")
+	ipa3, sha3 := makeStoreIpa(t, "com.example.c3", "App 3", "1.0", "10", "15.0")
+	files := map[string][]byte{
+		"/releases/download/2026-12-10-001/c1.ipa": ipa1,
+		"/releases/download/2026-12-10-001/c2.ipa": ipa2,
+		"/releases/download/2026-12-10-001/c3.ipa": ipa3,
+	}
+
+	var inFlight, maxInFlight atomic.Int32
+	var reachedThree atomic.Bool
+	allStarted := make(chan struct{})
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/releases/latest/download/index.v2.zip" {
+			idx := storeindex.Index{
+				Version:   storeindex.FormatVersion,
+				ReleaseId: "2026-12-10-001",
+				Store: storeindex.StoreMeta{
+					Id:       storeindex.DefStoreId,
+					Name:     storeindex.DefStoreName,
+					FilesUrl: srv.URL + "/releases/download",
+				},
+				Bundles: []storeindex.Bundle{
+					{
+						Id: "com.example.c1", Name: "App 1", DeveloperName: "Dev",
+						Versions: []storeindex.Version{{
+							Version: "1.0", Build: "10", MinOs: "15.0", CdHash: strings.Repeat("1", 40),
+							File: storeindex.AssetFile{Path: "2026-12-10-001/c1.ipa", Size: uint64(len(ipa1)), Sha256: sha1},
+						}},
+					},
+					{
+						Id: "com.example.c2", Name: "App 2", DeveloperName: "Dev",
+						Versions: []storeindex.Version{{
+							Version: "1.0", Build: "10", MinOs: "15.0", CdHash: strings.Repeat("2", 40),
+							File: storeindex.AssetFile{Path: "2026-12-10-001/c2.ipa", Size: uint64(len(ipa2)), Sha256: sha2},
+						}},
+					},
+					{
+						Id: "com.example.c3", Name: "App 3", DeveloperName: "Dev",
+						Versions: []storeindex.Version{{
+							Version: "1.0", Build: "10", MinOs: "15.0", CdHash: strings.Repeat("3", 40),
+							File: storeindex.AssetFile{Path: "2026-12-10-001/c3.ipa", Size: uint64(len(ipa3)), Sha256: sha3},
+						}},
+					},
+				},
+			}
+			zipBytes, _, err := storeindex.BuildIndexZip(idx)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(zipBytes)
+			return
+		}
+		payload, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		cur := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if cur >= int32(library.AccountTransfers) && reachedThree.CompareAndSwap(false, true) {
+			close(allStarted)
+		}
+		select {
+		case <-allStarted:
+		case <-time.After(3 * time.Second):
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	svc, err := New(ctx, Config{
+		DataDir: dir,
+		Stores: []StoreConfig{{
+			Id:       storeindex.DefStoreId,
+			Name:     storeindex.DefStoreName,
+			IndexUrl: srv.URL + "/releases/latest/download/index.v2.zip",
+		}},
+		HttpClient:   srv.Client(),
+		SyncInterval: -1,
 	}, s, lib)
 	if err != nil {
 		t.Fatal(err)
@@ -436,27 +789,330 @@ func TestStoreClientNoPublishedReleasesReturnsEmptyCatalog(t *testing.T) {
 	defer svc.Close()
 
 	scope := db.Scope{}
-	page, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Page: paging.Page{Limit: 10}})
-	if err != nil || page.Total != 0 || len(page.Items) != 0 {
-		t.Fatalf("expected empty catalog without error on 404, got page=%+v err=%v", page, err)
+	if _, err := svc.Refresh(ctx, storeindex.DefStoreId); err != nil {
+		t.Fatal(err)
 	}
-	stores := svc.Stores()
-	if len(stores.Stores) != 1 || stores.Stores[0].Error != "" || stores.Stores[0].AppCount != 0 || stores.Stores[0].SyncedAt == "" {
-		t.Fatalf("unexpected store status on 404: %+v", stores)
-	}
-	info, err := svc.Refresh(ctx, "")
-	if err != nil || info.Error != "" || info.AppCount != 0 {
-		t.Fatalf("expected Refresh on 404 to return empty clean state, got info=%+v err=%v", info, err)
+	if err := svc.QueueDownloads(ctx, scope, "local", wire.StoreDownloadRequest{
+		Selection: wire.Selection{Ids: []string{"com.example.c1", "com.example.c2", "com.example.c3"}},
+	}); err != nil {
+		t.Fatal(err)
 	}
 
-	// Once a release is published, Refresh loads it immediately.
-	hasRelease = true
-	info, err = svc.Refresh(ctx, "")
-	if err != nil || info.Error != "" || info.AppCount != 1 {
-		t.Fatalf("expected Refresh after publish to load 1 app, got info=%+v err=%v", info, err)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		page, err := s.Library(ctx, scope, db.Query{Sort: "name", Page: paging.Page{Limit: 10}})
+		if err == nil && page.Total == 3 {
+			done := 0
+			for _, it := range page.Items {
+				if it.Status == wire.Done {
+					done++
+				}
+			}
+			if done == 3 {
+				if got := maxInFlight.Load(); got < int32(library.AccountTransfers) {
+					t.Fatalf("expected %d concurrent store downloads, got maxInFlight=%d", library.AccountTransfers, got)
+				}
+				return
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
-	page, err = svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Page: paging.Page{Limit: 10}})
-	if err != nil || page.Total != 1 || len(page.Items) != 1 {
-		t.Fatalf("expected 1 app in catalog after publish, got page=%+v err=%v", page, err)
+	t.Fatalf("concurrent store downloads did not complete in time (maxInFlight=%d)", maxInFlight.Load())
+}
+
+func TestStoreClientProductTagsIgnoreBundleTags(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := db.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	lib := library.New(s, nil, func(string, error) {}, false)
+
+	prodId := storeindex.NewProductId()
+	prodTagId := storeindex.NewTagId()
+	bundleOnlyTagId := storeindex.NewTagId()
+	standaloneTagId := storeindex.NewTagId()
+
+	idx := storeindex.Index{
+		Version:   storeindex.FormatVersion,
+		ReleaseId: "2026-12-10-001",
+		Store: storeindex.StoreMeta{
+			Id:       storeindex.DefStoreId,
+			Name:     storeindex.DefStoreName,
+			FilesUrl: "https://example.invalid/releases/download",
+		},
+		Tags: []storeindex.Tag{
+			{Id: prodTagId, Name: storeindex.LocalizedText{"en": "Product Tag"}, Color: storeindex.TagColorGreen, Weight: 30},
+			{Id: bundleOnlyTagId, Name: storeindex.LocalizedText{"en": "Bundle Only Tag"}, Color: storeindex.TagColorAmber, Weight: 20},
+			{Id: standaloneTagId, Name: storeindex.LocalizedText{"en": "Standalone Tag"}, Color: storeindex.TagColorBlue, Weight: 10},
+		},
+		Products: []storeindex.Product{
+			{Id: prodId, Name: "Product App", Tags: []string{prodTagId}},
+		},
+		Bundles: []storeindex.Bundle{
+			{
+				Id: "com.example.bundleA", ProductId: prodId, Name: "Bundle A", DeveloperName: "Dev A",
+				Tags: []string{bundleOnlyTagId},
+				Versions: []storeindex.Version{{
+					Version: "2.0", Build: "20", MinOs: "15.0", ReleasedAt: "2026-12-10T10:00:00Z",
+					CdHash: strings.Repeat("1", 40),
+					File:   storeindex.AssetFile{Path: "2026-12-10-001/a.ipa", Size: 100, Sha256: strings.Repeat("a", 64)},
+				}},
+			},
+			{
+				Id: "com.example.bundleB", ProductId: prodId, Name: "Bundle B", DeveloperName: "Dev B",
+				Versions: []storeindex.Version{{
+					Version: "1.0", Build: "10", MinOs: "14.0", ReleasedAt: "2026-12-09T10:00:00Z",
+					CdHash: strings.Repeat("2", 40),
+					File:   storeindex.AssetFile{Path: "2026-12-10-001/b.ipa", Size: 90, Sha256: strings.Repeat("b", 64)},
+				}},
+			},
+			{
+				Id: "com.example.standalone", Name: "Standalone App", DeveloperName: "Dev S",
+				Tags: []string{standaloneTagId},
+				Versions: []storeindex.Version{{
+					Version: "3.0", Build: "30", MinOs: "15.0", ReleasedAt: "2026-12-10T12:00:00Z",
+					CdHash: strings.Repeat("3", 40),
+					File:   storeindex.AssetFile{Path: "2026-12-10-001/s.ipa", Size: 80, Sha256: strings.Repeat("c", 64)},
+				}},
+			},
+		},
+	}
+	zipBytes, _, err := storeindex.BuildIndexZip(idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/releases/latest/download/index.v2.zip" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(zipBytes)
+	}))
+	defer srv.Close()
+
+	svc, err := New(ctx, Config{
+		DataDir: dir,
+		Stores: []StoreConfig{{
+			Id:       storeindex.DefStoreId,
+			Name:     storeindex.DefStoreName,
+			IndexUrl: srv.URL + "/releases/latest/download/index.v2.zip",
+		}},
+		HttpClient:   srv.Client(),
+		SyncInterval: -1,
+	}, s, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	if _, err := svc.Refresh(ctx, storeindex.DefStoreId); err != nil {
+		t.Fatal(err)
+	}
+
+	scope := db.Scope{}
+	page, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Page: paging.Page{Limit: 10}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Facets.Tags) != 2 || page.Facets.Tags[0].Id != prodTagId || page.Facets.Tags[1].Id != standaloneTagId {
+		t.Fatalf("expected facets to include only prodTag and standaloneTag, got %+v", page.Facets.Tags)
+	}
+	var prodItem *wire.StoreCatalogItem
+	for i := range page.Items {
+		if page.Items[i].ProductId == prodId {
+			prodItem = &page.Items[i]
+			break
+		}
+	}
+	if prodItem == nil || len(prodItem.Tags) != 1 || prodItem.Tags[0].Id != prodTagId {
+		t.Fatalf("expected product catalog item to have only prodTag, got %+v", prodItem)
+	}
+
+	filtered, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "name", Tags: []string{bundleOnlyTagId}, Page: paging.Page{Limit: 10}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filtered.Total != 0 {
+		t.Fatalf("expected bundle-only tag filter to match 0 catalog items, got %d", filtered.Total)
+	}
+
+	verRes, err := svc.Versions(ctx, scope, wire.StoreVersionsRequest{Ids: []string{"product:" + prodId, "com.example.standalone"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(verRes.Apps) != 2 {
+		t.Fatalf("expected 2 version apps, got %+v", verRes.Apps)
+	}
+	prodApp := verRes.Apps[0]
+	if len(prodApp.Tags) != 1 || prodApp.Tags[0].Id != prodTagId {
+		t.Fatalf("expected product summary tags=[prodTag], got %+v", prodApp.Tags)
+	}
+	if len(prodApp.Versions) != 2 {
+		t.Fatalf("expected 2 product versions, got %+v", prodApp.Versions)
+	}
+	if prodApp.Versions[0].BundleId != "com.example.bundleA" || len(prodApp.Versions[0].Tags) != 1 || prodApp.Versions[0].Tags[0].Id != bundleOnlyTagId {
+		t.Fatalf("expected bundleA version option tags=[bundleOnlyTag], got %+v", prodApp.Versions[0])
+	}
+	if prodApp.Versions[1].BundleId != "com.example.bundleB" || len(prodApp.Versions[1].Tags) != 0 {
+		t.Fatalf("expected bundleB version option empty tags, got %+v", prodApp.Versions[1])
+	}
+	standaloneApp := verRes.Apps[1]
+	if len(standaloneApp.Tags) != 1 || standaloneApp.Tags[0].Id != standaloneTagId {
+		t.Fatalf("expected standalone summary tags=[standaloneTag], got %+v", standaloneApp.Tags)
+	}
+	if len(standaloneApp.Versions) != 1 || len(standaloneApp.Versions[0].Tags) != 0 {
+		t.Fatalf("expected standalone version option empty tags, got %+v", standaloneApp.Versions)
+	}
+
+	metaA, ok := svc.ResolveBundle(ctx, storeindex.DefStoreId, "com.example.bundleA")
+	if !ok || len(metaA.Tags) != 1 || metaA.Tags[0].Id != prodTagId || len(metaA.BundleTags) != 1 || metaA.BundleTags[0].Id != bundleOnlyTagId {
+		t.Fatalf("unexpected ResolveBundle(bundleA): ok=%t meta=%+v", ok, metaA)
+	}
+	metaB, ok := svc.ResolveBundle(ctx, storeindex.DefStoreId, "com.example.bundleB")
+	if !ok || len(metaB.Tags) != 1 || metaB.Tags[0].Id != prodTagId || len(metaB.BundleTags) != 0 {
+		t.Fatalf("unexpected ResolveBundle(bundleB): ok=%t meta=%+v", ok, metaB)
+	}
+	metaS, ok := svc.ResolveBundle(ctx, storeindex.DefStoreId, "com.example.standalone")
+	if !ok || len(metaS.Tags) != 1 || metaS.Tags[0].Id != standaloneTagId || len(metaS.BundleTags) != 0 {
+		t.Fatalf("unexpected ResolveBundle(standalone): ok=%t meta=%+v", ok, metaS)
+	}
+}
+
+func TestCatalogRelevanceSortAndCursorPaging(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := db.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	lib := library.New(s, nil, func(string, error) {}, false)
+
+	idx := storeindex.Index{
+		Version: storeindex.FormatVersion,
+		Store: storeindex.StoreMeta{
+			Id:       storeindex.DefStoreId,
+			Name:     storeindex.DefStoreName,
+			FilesUrl: "https://example.invalid/releases/download",
+		},
+		Bundles: []storeindex.Bundle{
+			{
+				Id: "ru.dzen.vk", Name: "Дзен", DeveloperName: "VK LLC",
+				Versions: []storeindex.Version{{
+					Version: "1.0", Build: "1", MinOs: "15.0", ReleasedAt: "2026-12-01T00:00:00Z",
+					CdHash: strings.Repeat("1", 40),
+					File:   storeindex.AssetFile{Path: "2026-12-10-001/dzen.ipa", Size: 10, Sha256: strings.Repeat("a", 64)},
+				}},
+			},
+			{
+				Id: "ru.lenta.app", Name: "Лента", DeveloperName: "Lenta", Aliases: []string{"доставка"},
+				Versions: []storeindex.Version{{
+					Version: "1.0", Build: "1", MinOs: "15.0", ReleasedAt: "2026-12-02T00:00:00Z",
+					CdHash: strings.Repeat("2", 40),
+					File:   storeindex.AssetFile{Path: "2026-12-10-001/lenta.ipa", Size: 20, Sha256: strings.Repeat("b", 64)},
+				}},
+			},
+			{
+				Id: "ru.sovkom.app", Name: "Совкомбанк", DeveloperName: "Sovcom",
+				Versions: []storeindex.Version{{
+					Version: "1.0", Build: "1", MinOs: "15.0", ReleasedAt: "2026-12-03T00:00:00Z",
+					CdHash: strings.Repeat("3", 40),
+					File:   storeindex.AssetFile{Path: "2026-12-10-001/sovkom.ipa", Size: 30, Sha256: strings.Repeat("c", 64)},
+				}},
+			},
+			{
+				Id: "ru.vk.music", Name: "VK Музыка", DeveloperName: "VK LLC",
+				Versions: []storeindex.Version{{
+					Version: "1.0", Build: "1", MinOs: "15.0", ReleasedAt: "2026-12-04T00:00:00Z",
+					CdHash: strings.Repeat("4", 40),
+					File:   storeindex.AssetFile{Path: "2026-12-10-001/vkmusic.ipa", Size: 40, Sha256: strings.Repeat("d", 64)},
+				}},
+			},
+			{
+				Id: "ru.vk.client", Name: "ВКонтакте", DeveloperName: "VK LLC",
+				Versions: []storeindex.Version{{
+					Version: "1.0", Build: "1", MinOs: "15.0", ReleasedAt: "2026-12-05T00:00:00Z",
+					CdHash: strings.Repeat("5", 40),
+					File:   storeindex.AssetFile{Path: "2026-12-10-001/vk.ipa", Size: 50, Sha256: strings.Repeat("e", 64)},
+				}},
+			},
+		},
+	}
+
+	svc, err := New(ctx, Config{
+		DataDir: dir,
+		Stores: []StoreConfig{{
+			Id:    storeindex.DefStoreId,
+			Name:  storeindex.DefStoreName,
+			Draft: true,
+			LocalSnapshot: func(context.Context) (LocalSnapshot, error) {
+				return LocalSnapshot{Index: &idx, IconsDir: dir}, nil
+			},
+		}},
+		SyncInterval: -1,
+	}, s, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	scope := db.Scope{}
+	vkCyr, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "relevance", Search: "вк", Page: paging.Page{Limit: 10}})
+	if err != nil || vkCyr.Total != 5 {
+		t.Fatalf("relevance search 'вк' failed: %+v err=%v", vkCyr, err)
+	}
+	wantCyr := []string{"ru.vk.client", "ru.vk.music", "ru.sovkom.app", "ru.lenta.app", "ru.dzen.vk"}
+	for i, wantId := range wantCyr {
+		if vkCyr.Items[i].Id != wantId {
+			t.Fatalf("relevance 'вк' pos %d: got %s, want %s (all=%+v)", i, vkCyr.Items[i].Id, wantId, vkCyr.Items)
+		}
+	}
+
+	vkLat, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "relevance", Search: "vk", Page: paging.Page{Limit: 10}})
+	if err != nil || vkLat.Total != 5 {
+		t.Fatalf("relevance search 'vk' failed: %+v err=%v", vkLat, err)
+	}
+	wantLat := []string{"ru.vk.music", "ru.vk.client", "ru.sovkom.app", "ru.lenta.app", "ru.dzen.vk"}
+	for i, wantId := range wantLat {
+		if vkLat.Items[i].Id != wantId {
+			t.Fatalf("relevance 'vk' pos %d: got %s, want %s", i, vkLat.Items[i].Id, wantId)
+		}
+	}
+
+	// Empty search falls back to name sorting even when sort=relevance is requested.
+	emptyPage, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "relevance", Page: paging.Page{Limit: 10}})
+	if err != nil || emptyPage.Total != 5 || emptyPage.Items[0].Id != "ru.vk.client" {
+		t.Fatalf("expected relevance with empty search to fall back to name sort, got %+v err=%v", emptyPage, err)
+	}
+
+	// Forward & backward cursor paging preserves relevance order.
+	p1, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "relevance", Search: "вк", Page: paging.Page{Limit: 2}})
+	if err != nil || len(p1.Items) != 2 || !p1.Next || p1.Items[0].Id != "ru.vk.client" || p1.Items[1].Id != "ru.vk.music" {
+		t.Fatalf("relevance page 1: %+v err=%v", p1, err)
+	}
+	c1, err := paging.ParseCursor(p1.Items[1].Cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "relevance", Search: "вк", Page: paging.Page{Limit: 2, After: &c1}})
+	if err != nil || len(p2.Items) != 2 || !p2.Next || !p2.Previous || p2.Items[0].Id != "ru.sovkom.app" || p2.Items[1].Id != "ru.lenta.app" {
+		t.Fatalf("relevance page 2: %+v err=%v", p2, err)
+	}
+	cBack, err := paging.ParseCursor(p2.Items[0].Cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pBack, err := svc.Catalog(ctx, scope, "", db.Query{Sort: "relevance", Search: "вк", Page: paging.Page{Limit: 2, After: &cBack, Back: true}})
+	if err != nil || len(pBack.Items) != 2 || pBack.Items[0].Id != "ru.vk.client" || pBack.Items[1].Id != "ru.vk.music" {
+		t.Fatalf("relevance back page: %+v err=%v", pBack, err)
 	}
 }

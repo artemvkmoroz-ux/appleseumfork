@@ -56,6 +56,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if o.version {
+		fmt.Printf("%s %s\n", product.DisplayName, product.ReleaseVersion())
+		return nil
+	}
 	ish := applekit.RunningInIsh()
 	if ish && o.public {
 		return errors.New("--public is not supported in iSH")

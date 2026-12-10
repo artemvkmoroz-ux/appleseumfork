@@ -43,6 +43,24 @@ func TestModernLoginDiagnosticsPreserveServerResults(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	for _, tc := range []struct {
+		err     error
+		reason  string
+		status  int
+		failure string
+	}{
+		{&grandslam.StatusError{HttpStatus: 433, Status: grandslam.Status{Code: -29_002, Message: "private-server-text"}}, "device_provisioning_rejected", 433, "-29002"},
+		{&grandslam.StatusError{HttpStatus: 200, Status: grandslam.Status{Code: -29_002}}, "device_provisioning_rejected", 200, "-29002"},
+		{&grandslam.StatusError{HttpStatus: 503, Status: grandslam.Status{Code: -29_002}}, "unrecognized_result", 503, "-29002"},
+		{&httpx.HttpError{StatusCode: 433}, "device_provisioning_rejected", 433, ""},
+		{&httpx.HttpError{StatusCode: 403}, "upstream_http", 403, ""},
+		{&httpx.HttpError{StatusCode: 503}, "upstream_http", 503, ""},
+	} {
+		got := NewLoginError("idms_provisioning", tc.err)
+		if got.Reason != tc.reason || got.Status != tc.status || got.Failure != tc.failure || strings.Contains(got.Error(), "private-") {
+			t.Fatalf("idms_provisioning(%v) = %+v", tc.err, got)
+		}
+	}
 }
 
 func TestLoginRejectionsDistinguishPasswordCodeDeviceAndUnknown(t *testing.T) {

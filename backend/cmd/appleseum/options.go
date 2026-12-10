@@ -15,10 +15,10 @@ import (
 
 // options is the validated command line.
 type options struct {
-	settings, storeAdmin, public, sharedLibrary bool
-	debug                                       debugMode
-	data                                        string
-	resolver                                    hosting.Resolver
+	settings, storeAdmin, public, sharedLibrary, version bool
+	debug                                                debugMode
+	data                                                 string
+	resolver                                             hosting.Resolver
 	// http and https are host:port; https is empty in public mode, where a proxy terminates TLS.
 	http, https string
 }
@@ -32,6 +32,7 @@ func parseOptions(args []string) (options, error) {
 	flags.Var(&o.debug, "debug", "debug mode: web (default when enabled) or raw")
 	flags.BoolVar(&o.public, "public", false, "use separate browser sessions behind an HTTPS reverse proxy")
 	flags.BoolVar(&o.sharedLibrary, "shared-library", false, "share the local library among all users in public mode")
+	flags.BoolVar(&o.version, "version", false, "show version and exit")
 	flags.StringVar(&o.data, "data", "", "store runtime data in `PATH`")
 	flags.StringVar(&o.http, "http", product.DefHttpPort, "HTTP listen address")
 	flags.StringVar(&o.https, "https", product.DefManifestPort, "HTTPS listen address")
@@ -42,6 +43,12 @@ func parseOptions(args []string) (options, error) {
 	}
 	if flags.NArg() != 0 {
 		return o, fmt.Errorf("unexpected argument: %s", flags.Arg(0))
+	}
+	if o.version {
+		if flags.NFlag() > 1 {
+			return o, errors.New("--version cannot be combined with other options")
+		}
+		return o, nil
 	}
 	explicitHttps, explicitData := false, false
 	flags.Visit(func(option *flag.Flag) {
@@ -111,7 +118,7 @@ func port(address string) string {
 
 func usage(output io.Writer) {
 	fmt.Fprintf(output, `%s v%s
-%s. Even apps delisted from the App Store – install them on iPhone/iPad over your local network, without a cable.
+%s. Even apps missing from the App Store and your "purchases" — install them on iPhone/iPad without a cable.
 
 Usage:
   %[4]s [options]
@@ -162,6 +169,9 @@ Options:
     --debug=raw: write process, network and database diagnostics to logs/debug.log
     inside the data directory, without the debug tab.
     Only web mode is incompatible with --public.
+
+  --version
+    Show version and exit.
 
   -h, --help
     Show this help and exit.

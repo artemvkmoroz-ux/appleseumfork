@@ -34,6 +34,7 @@ func TestLoginHttpSeparatesCredentialsCodeDeviceAndServiceFailures(t *testing.T)
 		{"account details -20101", errors.Join(&applekit.LoginError{Stage: "grandslam", Reason: "account_credentials_rejected", Status: 200, Failure: "-20101"}, applekit.ErrCredentialsRejected), 401, "account_credentials_rejected"},
 		{"verification", &applekit.LoginError{Stage: "verification", Reason: "verification_code_rejected", Status: 200, Failure: "-21669"}, 401, "verification_code_rejected"},
 		{"device", &applekit.LoginError{Stage: "grandslam", Reason: "device_verification_required", Status: 200, Failure: "-22421"}, 502, "apple_device_verification_failed"},
+		{"provisioning", &applekit.LoginError{Stage: "idms_provisioning", Reason: "device_provisioning_rejected", Status: 433, Failure: "-29002"}, 502, "apple_device_verification_failed"},
 		{"unknown", &applekit.LoginError{Stage: "grandslam", Reason: "unrecognized_result", Status: 200, Failure: "-99999"}, 502, "apple_response_unexpected"},
 		{"network", &applekit.LoginError{Stage: "grandslam", Reason: "dns"}, 502, "apple_unavailable"},
 		{"native", &applekit.LoginError{Stage: "native", Reason: "invalid_response", Status: 200}, 502, "apple_response_unexpected"},

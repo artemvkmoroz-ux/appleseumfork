@@ -57,7 +57,7 @@ func adminHarness(t *testing.T, dir string, admin bool) *harness {
 func TestAdminDeviceGateAndPersistence(t *testing.T) {
 	dir := t.TempDir()
 	off := adminHarness(t, dir, false)
-	for _, x := range []struct{ method, path string }{{"GET", "/api/admin/device"}, {"PUT", "/api/admin/device"}, {"POST", "/api/admin/device/defaults"}, {"POST", "/api/admin/device/reset"}} {
+	for _, x := range []struct{ method, path string }{{"GET", "/api/admin/device"}, {"PUT", "/api/admin/device"}, {"POST", "/api/admin/device/reset"}} {
 		off.request(t, x.method, x.path, nil, 404, nil)
 	}
 	assertNoStoredDevice(t, dir)
@@ -105,14 +105,10 @@ func TestAdminDeviceGateAndPersistence(t *testing.T) {
 	if !reflect.DeepEqual(restored, updated) {
 		t.Fatal("settings lost across restart")
 	}
-	h.request(t, "POST", "/api/admin/device/defaults", nil, 200, &updated)
-	if updated.Id == restored.Id || updated.Guid == restored.Guid || updated.Settings != first.Defaults {
-		t.Fatal("restoring a different model failed to replace identity")
-	}
 	h.request(t, "POST", "/api/admin/device/reset", nil, 200, &updated)
 	// The response shows no registration state; the stored device proves the reset.
-	if stored := storedDeviceProfile(t, dir); updated.Id == first.Id || updated.Guid == first.Guid || stored.IdmsProvisioned || stored.AmdProvisioned {
-		t.Fatal("reset reused old device")
+	if stored := storedDeviceProfile(t, dir); updated.Id == restored.Id || updated.Guid == restored.Guid || updated.Id == first.Id || updated.Guid == first.Guid || updated.Settings != account.DeviceSettings(applekit.DefDeviceSettings()) || stored.IdmsProvisioned || stored.AmdProvisioned {
+		t.Fatal("reset reused old device or kept custom settings")
 	}
 }
 
@@ -270,7 +266,8 @@ func TestLocalMetadataChangesKeepSessionAndRegistration(t *testing.T) {
 }
 
 func TestLocalIdentityChangesSignOutAtomically(t *testing.T) {
-	for _, action := range []string{"model", "defaults", "reset"} {
+	defaults := account.DeviceSettings(applekit.DefDeviceSettings())
+	for _, action := range []string{"model", "reset"} {
 		t.Run(action, func(t *testing.T) {
 			dir := t.TempDir()
 			h := adminHarness(t, dir, true)
@@ -292,7 +289,7 @@ func TestLocalIdentityChangesSignOutAtomically(t *testing.T) {
 			}
 			method, path := "POST", "/api/admin/device/"+action
 			if action == "model" {
-				method, path, settings = "PUT", "/api/admin/device", before.Defaults
+				method, path, settings = "PUT", "/api/admin/device", defaults
 			}
 			stored := storedDeviceState(t, dir)
 			if _, err := conn.Exec("CREATE TRIGGER reject_signout BEFORE UPDATE OF secrets ON sessions WHEN NEW.secrets IS NULL BEGIN SELECT RAISE(FAIL,'synthetic storage failure'); END"); err != nil {
@@ -309,8 +306,8 @@ func TestLocalIdentityChangesSignOutAtomically(t *testing.T) {
 			}
 			h.request(t, method, path, settings, 200, &after)
 			h.request(t, "GET", "/api/state", nil, 200, &state)
-			if after.Id == before.Id || after.Guid == before.Guid || after.ReadOnly || state.Account != nil || credentialCount(t, dir) != 0 {
-				t.Fatal("identity change retained the old identity or session")
+			if after.Id == before.Id || after.Guid == before.Guid || after.ReadOnly || state.Account != nil || credentialCount(t, dir) != 0 || (action == "reset" && after.Settings != defaults) {
+				t.Fatal("identity change retained the old identity, custom settings or session")
 			}
 			var status string
 			if err := conn.QueryRow("SELECT status FROM downloads WHERE package_id='fixture'").Scan(&status); err != nil || status != "canceled" {

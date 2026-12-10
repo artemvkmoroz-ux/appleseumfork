@@ -1,10 +1,16 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { apiErrorCode, isAbort } from '../api/errors.ts'
 import * as storeApi from '../api/storeAdmin.ts'
-import type { App, LibraryItem, StoreCheckResult, StoreOverview } from '../api/types.ts'
+import type {
+  Bundle,
+  LibraryItem,
+  StoreAddOptions,
+  StoreCheckResult,
+  StoreOverview,
+} from '../api/types.ts'
 import { useAlive } from './lifetime.ts'
 
-export type BatchItemStatus =
+type BatchItemStatus =
   | 'queued'
   | 'checking'
   | 'valid'
@@ -28,13 +34,17 @@ export interface BatchIpaItem {
   allowSameVersion: boolean
   hadServerVersionDuplicate: boolean
   batchDuplicateKind: '' | 'cd_hash' | 'version'
+  productId: string
+  country: string
+  categoryIds: string[]
   tagIds: string[]
+  metaResolved?: boolean
 }
 
-export interface UseStoreAddBatchOptions {
+interface UseStoreAddBatchOptions {
   owner: () => string
   repo: () => string
-  apps: () => App[]
+  bundles: () => Bundle[]
   onOverview: (next: StoreOverview) => void
 }
 
@@ -73,8 +83,7 @@ export function useStoreAddBatch(opts: UseStoreAddBatchOptions) {
     () =>
       items.value.find((item) => item.status === 'checking' || item.status === 'adding') ?? null,
   )
-  const validItems = computed(() => items.value.filter((item) => item.status === 'valid'))
-  const validCount = computed(() => validItems.value.length)
+  const validCount = computed(() => items.value.filter((item) => item.status === 'valid').length)
   const pendingCount = computed(
     () =>
       items.value.filter((item) => item.status === 'queued' || item.status === 'checking').length,
@@ -88,7 +97,6 @@ export function useStoreAddBatch(opts: UseStoreAddBatchOptions) {
           item.status === 'add_failed',
       ).length,
   )
-  const addedCount = computed(() => items.value.filter((item) => item.status === 'added').length)
 
   function reconcileBatchDuplicates() {
     const seenCdHash = new Set<string>()
@@ -194,20 +202,27 @@ export function useStoreAddBatch(opts: UseStoreAddBatchOptions) {
             if (res?.duplicateKind === 'version') {
               next.hadServerVersionDuplicate = true
             }
-            if (res?.bundleId && !next.tagIds.length) {
+            if (res?.bundleId && !next.metaResolved) {
               const peer = items.value.find(
                 (entry) =>
                   entry.key !== next.key &&
                   entry.status !== 'added' &&
-                  entry.tagIds.length > 0 &&
-                  entry.checkResult?.bundleId === res.bundleId,
+                  entry.checkResult?.bundleId === res.bundleId &&
+                  entry.metaResolved,
               )
               if (peer) {
+                next.productId = peer.productId
+                next.country = peer.country
+                next.categoryIds = [...peer.categoryIds]
                 next.tagIds = [...peer.tagIds]
               } else {
-                const existing = opts.apps().find((app) => app.bundleId === res.bundleId)
-                if (existing?.tags?.length) next.tagIds = [...existing.tags]
+                const existing = opts.bundles().find((bundle) => bundle.id === res.bundleId)
+                next.productId = existing?.productId ?? ''
+                next.country = existing?.country ?? ''
+                next.categoryIds = [...(existing?.categories ?? [])]
+                next.tagIds = [...(existing?.tags ?? [])]
               }
+              next.metaResolved = true
             }
             next.progress = null
             next.status = res?.valid ? 'valid' : 'invalid'
@@ -251,6 +266,9 @@ export function useStoreAddBatch(opts: UseStoreAddBatchOptions) {
         allowSameVersion: false,
         hadServerVersionDuplicate: false,
         batchDuplicateKind: '',
+        productId: '',
+        country: '',
+        categoryIds: [],
         tagIds: [],
       })
       added = true
@@ -292,6 +310,9 @@ export function useStoreAddBatch(opts: UseStoreAddBatchOptions) {
       allowSameVersion: false,
       hadServerVersionDuplicate: false,
       batchDuplicateKind: '',
+      productId: '',
+      country: '',
+      categoryIds: [],
       tagIds: [],
     })
     void drainCheckQueue()
@@ -336,24 +357,66 @@ export function useStoreAddBatch(opts: UseStoreAddBatchOptions) {
     }
   }
 
-  function setItemTags(key: string, tagIds: string[]) {
-    if (submitting.value) return
-    const target = items.value.find((entry) => entry.key === key)
-    if (!target || target.status === 'added') return
-    const clean = [...new Set(tagIds.map((id) => id.trim()).filter(Boolean))]
-    target.tagIds = clean
+  function propagateBundleMeta(target: BatchIpaItem, apply: (item: BatchIpaItem) => void) {
     const bid = target.checkResult?.bundleId
-    if (bid) {
-      for (const item of items.value) {
-        if (
-          item.key !== target.key &&
-          item.status !== 'added' &&
-          item.checkResult?.bundleId === bid
-        ) {
-          item.tagIds = [...clean]
-        }
+    if (!bid) return
+    for (const item of items.value) {
+      if (
+        item.key !== target.key &&
+        item.status !== 'added' &&
+        item.checkResult?.bundleId === bid
+      ) {
+        apply(item)
       }
     }
+  }
+
+  function updateItemMeta(key: string, apply: (item: BatchIpaItem) => void) {
+    if (submitting.value) return
+    const target = items.value.find((entry) => entry.key === key)
+    if (
+      !target ||
+      target.status === 'queued' ||
+      target.status === 'checking' ||
+      target.status === 'adding' ||
+      target.status === 'added'
+    ) {
+      return
+    }
+    apply(target)
+    target.metaResolved = true
+    propagateBundleMeta(target, (item) => {
+      apply(item)
+      item.metaResolved = true
+    })
+  }
+
+  function setItemProduct(key: string, productId: string) {
+    const clean = productId.trim()
+    updateItemMeta(key, (item) => {
+      item.productId = clean
+    })
+  }
+
+  function setItemCountry(key: string, country: string) {
+    const clean = country.trim().toLowerCase()
+    updateItemMeta(key, (item) => {
+      item.country = clean
+    })
+  }
+
+  function setItemCategories(key: string, categoryIds: string[]) {
+    const clean = [...new Set(categoryIds.map((id) => id.trim()).filter(Boolean))]
+    updateItemMeta(key, (item) => {
+      item.categoryIds = [...clean]
+    })
+  }
+
+  function setItemTags(key: string, tagIds: string[]) {
+    const clean = [...new Set(tagIds.map((id) => id.trim()).filter(Boolean))]
+    updateItemMeta(key, (item) => {
+      item.tagIds = [...clean]
+    })
   }
 
   async function submitAll(): Promise<{ addedCount: number; failedCount: number }> {
@@ -380,8 +443,11 @@ export function useStoreAddBatch(opts: UseStoreAddBatchOptions) {
             ? { stage: 'transferring', percent: 0, sent: 0, total: item.size }
             : { stage: 'preparing' }
 
-        const addOpts = {
+        const addOpts: StoreAddOptions = {
+          productId: item.productId,
+          categoryIds: [...item.categoryIds],
           tagIds: [...item.tagIds],
+          country: item.country,
           allowSameVersion: item.allowSameVersion,
         }
 
@@ -451,17 +517,18 @@ export function useStoreAddBatch(opts: UseStoreAddBatchOptions) {
     submitIndex,
     submitTotal,
     activeItem,
-    validItems,
     validCount,
     pendingCount,
     errorCount,
-    addedCount,
     enqueueFiles,
     hasLibraryItem,
     toggleLibraryItem,
     removeItems,
     clearNonActive,
     toggleAllowSameVersion,
+    setItemProduct,
+    setItemCountry,
+    setItemCategories,
     setItemTags,
     submitAll,
     whenChecked: () => checkPromise ?? Promise.resolve(),

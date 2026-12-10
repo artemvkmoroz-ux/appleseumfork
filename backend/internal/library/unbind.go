@@ -56,6 +56,7 @@ func (s *Service) Unbind(ctx context.Context, scope db.Scope, mine bool, id stri
 		changed, err := ipa.RepackIpa(ctx, path, path, ipa.RepackOptions{
 			CleanMetadata: true,
 			AllowInPlace:  len(activeShares) == 0,
+			NormalizeZip:  true,
 		})
 		if err != nil {
 			return wire.PackageDetails{}, err
@@ -71,7 +72,15 @@ func (s *Service) Unbind(ctx context.Context, scope db.Scope, mine bool, id stri
 	}
 	if len(inspected.Sinfs) == 0 {
 		if inspected.PortableManifest == ipa.PortableValid {
-			details, err := s.inspectPackageDetails(row, auth)
+			changed := false
+			if inspected.NeedsZipNormalization {
+				var err error
+				changed, err = ipa.RepackIpa(ctx, path, path, ipa.RepackOptions{NormalizeZip: true})
+				if err != nil {
+					return wire.PackageDetails{}, err
+				}
+			}
+			details, err := s.finishUnbind(ctx, row, path, changed, auth)
 			if err != nil {
 				return wire.PackageDetails{}, err
 			}
@@ -177,6 +186,7 @@ func (s *Service) repackWithShareSnapshots(ctx context.Context, packageId, path 
 			CleanMetadata:    true,
 			PortableManifest: manifestBytes,
 			AllowInPlace:     true,
+			NormalizeZip:     true,
 		})
 	}
 	tmpFile, err := os.CreateTemp(filepath.Dir(path), packageId+".unbind-*.tmp")
@@ -195,6 +205,7 @@ func (s *Service) repackWithShareSnapshots(ctx context.Context, packageId, path 
 		RemoveSinfs:      true,
 		CleanMetadata:    true,
 		PortableManifest: manifestBytes,
+		NormalizeZip:     true,
 	})
 	if err != nil {
 		return false, err

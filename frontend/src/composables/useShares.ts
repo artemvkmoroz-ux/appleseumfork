@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useTimeoutFn } from '@vueuse/core'
 import { apiErrorCode } from '../api/errors.ts'
+import { emptyFilter } from '../api/filters.ts'
 import { api } from '../api/http.ts'
 import { createPageCache } from '../api/pageCache.ts'
 import { adjacentPageQueries, type PageDirection } from '../api/pagination.ts'
@@ -121,7 +122,7 @@ export function useShares(
     return runSelect(async () => {
       const result = await api.post<SelectionResult>('/shares/selection', {
         ids: [],
-        filter: { query: search, delisted: false, mine: false },
+        filter: emptyFilter({ query: search }),
       } satisfies Selection)
       if (!alive() || !props.active || query.value !== search) return
       selected.value = new Set(result.ids)

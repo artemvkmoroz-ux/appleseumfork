@@ -1,6 +1,7 @@
 package storeindex
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,26 +9,19 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestEncodeDecodeYamlRoundTripAndInvariants(t *testing.T) {
+func TestEncodeDecodeV2RoundTripAndInvariants(t *testing.T) {
 	iconA, pngA := makeTestIcon(t, color.NRGBA{R: 0x10, G: 0x80, B: 0xf0, A: 0xff})
 	iconB, pngB := makeTestIcon(t, color.NRGBA{R: 0xe0, G: 0x30, B: 0x40, A: 0xff})
+	iconProd, pngProd := makeTestIcon(t, color.NRGBA{R: 0x20, G: 0xc0, B: 0x50, A: 0xff})
 
-	iconsZip, iconsFile, err := BuildIconsZip(
-		map[string][]byte{
-			iconA: pngA,
-			iconB: pngB,
-		},
-		[]string{iconA, iconB},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	iconsFile.Path = "2026-12-04-001/" + IconsArchiveFilename
+	prodId := NewProductId()
+	tagId := NewTagId()
 
 	idx := Index{
 		Version: FormatVersion,
@@ -38,24 +32,48 @@ func TestEncodeDecodeYamlRoundTripAndInvariants(t *testing.T) {
 			Homepage:    DefStoreHomepage,
 			FilesUrl:    DefStoreFilesUrl,
 		},
-		ReleaseId: "2026-12-04-001",
-		Icons:     &iconsFile,
-		Tags: []Tag{
+		ReleaseId:   "2026-12-09-001",
+		IconsSha256: repeatHex("fe", sha256HexLen),
+		Categories: []Category{
 			{
-				Id:      NewTagId(),
-				Name:    "Alpha Bank",
-				Color:   TagColorAmber,
-				Weight:  50,
-				Aliases: []string{"Alpha", "AB"},
+				Id:      "finance",
+				Name:    LocalizedText{"en": "Banks & Finance", "ru": "Банки и финансы"},
+				Aliases: []string{"Banks"},
 			},
 		},
-		Apps: []App{
+		Tags: []Tag{
 			{
-				BundleId:   "ru.alpha.clone",
-				AppId:      647_812_345,
-				Name:       "Alpha Clone",
-				ArtistName: "Clone LLC",
-				Icon:       iconB,
+				Id:      tagId,
+				Name:    LocalizedText{"en": "Unlimited", "ru": "Безлимит"},
+				Aliases: []string{"Unlimited"},
+				Color:   TagColorAmber,
+				Weight:  50,
+			},
+		},
+		Products: []Product{
+			{
+				Id:         prodId,
+				Name:       "Alpha Bank",
+				Aliases:    []string{"АБ", "Alpha"},
+				Icon:       iconProd,
+				Country:    "RU",
+				Categories: []string{"finance"},
+				Tags:       []string{tagId},
+			},
+		},
+		Bundles: []Bundle{
+			{
+				Id:            "ru.alpha.clone",
+				ProductId:     prodId,
+				AppStoreId:    647_812_345,
+				Name:          "Alpha Clone",
+				Aliases:       []string{"Alpha Clone Alt"},
+				DeveloperName: "Clone LLC",
+				DeveloperId:   9_999,
+				Icon:          iconB,
+				Country:       "ru",
+				Categories:    []string{"finance"},
+				Tags:          []string{tagId},
 				Versions: []Version{
 					{
 						Version: "15.2.0",
@@ -63,18 +81,19 @@ func TestEncodeDecodeYamlRoundTripAndInvariants(t *testing.T) {
 						MinOs:   "15.0",
 						CdHash:  repeatHex("aa", cdHashHexLen),
 						File: AssetFile{
-							Path:   "2026-12-04-001/ru.alpha.clone-15.2.0-1502-bbbbbbbb.ipa",
+							Path:   "2026-12-09-001/ru.alpha.clone-15.2.0-1502-bbbbbbbb.ipa",
 							Size:   12_345_678,
 							Sha256: repeatHex("bb", sha256HexLen),
 						},
 					},
 					{
-						Version: "15.10.0",
-						Build:   "1510",
-						MinOs:   "15.0",
-						CdHash:  repeatHex("cc", cdHashHexLen),
+						Version:    "15.10.0",
+						Build:      "1510",
+						MinOs:      "15.0",
+						ReleasedAt: "2026-12-08T10:00:00+03:00",
+						CdHash:     repeatHex("cc", cdHashHexLen),
 						File: AssetFile{
-							Path:   "2026-12-04-001/ru.alpha.clone-15.10.0-1510-dddddddd.ipa",
+							Path:   "2026-12-09-001/ru.alpha.clone-15.10.0-1510-dddddddd.ipa",
 							Size:   12_345_999,
 							Sha256: repeatHex("dd", sha256HexLen),
 						},
@@ -82,9 +101,9 @@ func TestEncodeDecodeYamlRoundTripAndInvariants(t *testing.T) {
 				},
 			},
 			{
-				BundleId: "com.example.alpha",
-				Name:     "Alpha App",
-				Icon:     iconA,
+				Id:   "com.example.alpha",
+				Name: "Alpha App",
+				Icon: iconA,
 				Versions: []Version{
 					{
 						Version: "1.10",
@@ -92,7 +111,7 @@ func TestEncodeDecodeYamlRoundTripAndInvariants(t *testing.T) {
 						MinOs:   "15.0",
 						CdHash:  repeatHex("11", cdHashHexLen),
 						File: AssetFile{
-							Path:   "2026-12-04-001/com.example.alpha-1.10-0123-22222222.ipa",
+							Path:   "2026-12-09-001/com.example.alpha-1.10-0123-22222222.ipa",
 							Size:   84_934_656,
 							Sha256: repeatHex("22", sha256HexLen),
 						},
@@ -102,9 +121,18 @@ func TestEncodeDecodeYamlRoundTripAndInvariants(t *testing.T) {
 		},
 	}
 
-	idx.Apps[0].Tags = []string{idx.Tags[0].Id}
-	idx.Apps[0].Aliases = []string{"Alpha Clone Alt"}
-	idx.Apps[1].Tags = []string{idx.Tags[0].Id}
+	iconsZip, iconsFile, err := BuildIconsZip(
+		map[string][]byte{
+			iconA:    pngA,
+			iconB:    pngB,
+			iconProd: pngProd,
+		},
+		ReferencedIcons(idx),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx.IconsSha256 = iconsFile.Sha256
 
 	zip1, yaml1, err := BuildIndexZip(idx)
 	if err != nil {
@@ -122,389 +150,87 @@ func TestEncodeDecodeYamlRoundTripAndInvariants(t *testing.T) {
 	}
 
 	yamlText := string(yaml1)
-	for _, quoted := range []string{`version: "1.10"`, `build: "0123"`, `minOs: "15.0"`} {
-		if !strings.Contains(yamlText, quoted) {
-			t.Fatalf("expected quoted scalar %s in:\n%s", quoted, yamlText)
+	for _, want := range []string{
+		"version: 2",
+		`iconsSha256: "`,
+		`version: "1.10"`,
+		`build: "0123"`,
+		`minOs: "15.0"`,
+		"  - id: \"finance\"\n    name:\n      en: \"Banks & Finance\"\n      ru: \"Банки и финансы\"\n    aliases: [\"Banks\"]",
+		`developerName: "Clone LLC"`,
+		"developerId: 9999",
+		"appStoreId: 647812345",
+		`releasedAt: "2026-12-08T07:00:00Z"`,
+	} {
+		if !strings.Contains(yamlText, want) {
+			t.Fatalf("expected %q in YAML:\n%s", want, yamlText)
 		}
 	}
 
-	decoded, err := ReadIndexZip(zip1)
+	decoded, rawYaml, err := ReadIndexZipRaw(zip1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Apps[0].BundleId != "com.example.alpha" || decoded.Apps[1].BundleId != "ru.alpha.clone" {
-		t.Fatalf("apps not sorted by bundleId: %+v", decoded.Apps)
+	if !bytes.Equal(rawYaml, yaml1) {
+		t.Fatalf("expected raw YAML match")
 	}
-	if decoded.Apps[1].Versions[0].Version != "15.10.0" {
-		t.Fatalf("expected natural sort 15.10.0 before 15.2.0, got %+v", decoded.Apps[1].Versions)
+	if decoded.Bundles[0].Id != "com.example.alpha" || decoded.Bundles[1].Id != "ru.alpha.clone" {
+		t.Fatalf("bundles not sorted by id: %+v", decoded.Bundles)
 	}
-	if len(decoded.Tags) != 1 || !ValidTagId(decoded.Tags[0].Id) || decoded.Tags[0].Color != TagColorAmber || decoded.Tags[0].Weight != 50 {
-		t.Fatalf("expected valid UUIDv4 tag with amber color and weight 50 after round-trip, got %+v", decoded.Tags)
+	if decoded.Products[0].Country != "ru" || decoded.Bundles[1].Country != "ru" {
+		t.Fatalf("expected lowercase country normalization, got prod=%q bundle=%q", decoded.Products[0].Country, decoded.Bundles[1].Country)
 	}
-	if len(decoded.Apps[0].Tags) != 1 || decoded.Apps[0].Tags[0] != decoded.Tags[0].Id {
-		t.Fatalf("expected tag attached to com.example.alpha, got %+v", decoded.Apps[0].Tags)
-	}
-	if len(decoded.Apps[1].Aliases) != 1 || decoded.Apps[1].Aliases[0] != "Alpha Clone Alt" {
-		t.Fatalf("expected app aliases preserved on ru.alpha.clone, got %+v", decoded.Apps[1].Aliases)
-	}
-	if _, foundIdx, ok := FindApp(decoded, "ru.alpha.clone"); !ok || foundIdx != 1 {
-		t.Fatalf("FindApp failed: ok=%v idx=%d", ok, foundIdx)
+	if _, foundIdx, ok := FindBundle(decoded, "ru.alpha.clone"); !ok || foundIdx != 1 {
+		t.Fatalf("FindBundle failed: ok=%v idx=%d", ok, foundIdx)
 	}
 
 	unpackedIcons, err := ReadIconsZip(iconsZip)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(unpackedIcons) != 2 || !bytes.Equal(unpackedIcons[iconA], pngA) {
+	if len(unpackedIcons) != 3 || !bytes.Equal(unpackedIcons[iconProd], pngProd) {
 		t.Fatalf("icons.zip round-trip mismatch: len=%d", len(unpackedIcons))
 	}
 }
 
-func TestDecodeYamlForwardCompatAndErrors(t *testing.T) {
-	tagId := NewTagId()
-	rawV1 := []byte(`version: 1
-futureTopField: "ignored"
-store:
-  id: "hyperion-cs/appleseum-store"
-  name: "Appleseum Store"
-  filesUrl: "https://example.invalid/releases"
-  futureStoreField: 42
-releaseId: "2026-12-04-001"
-tags:
-  - id: "` + tagId + `"
-    name: "Future Color Tag"
-    color: "neon-cyan"
-    aliases: ["Legacy"]
-apps:
-  - bundleId: "com.example.one"
-    name: "One"
-    tags: ["` + tagId + `"]
-    aliases: ["Uno"]
-    futureAppField: true
-    versions:
-      - version: "1.0"
-        build: "1"
-        minimumOs: "14.0"
-        cdHash: "` + repeatHex("ab", cdHashHexLen) + `"
-        futureVerField: ["a", "b"]
-        file:
-          path: "2026-12-04-001/com.example.one-1.0-1-cdcdcdcd.ipa"
-          size: 1024
-          sha256: "` + repeatHex("cd", sha256HexLen) + `"
-`)
-	legacyIdx, err := DecodeYaml(rawV1)
-	if err != nil {
-		t.Fatalf("expected unknown fields, future tag color, and legacy minimumOs in v1 to decode cleanly, got: %v", err)
-	}
-	if len(legacyIdx.Apps[0].Versions) != 1 || legacyIdx.Apps[0].Versions[0].MinOs != "14.0" {
-		t.Fatalf("expected legacy minimumOs migrated to MinOs, got %+v", legacyIdx.Apps[0].Versions)
-	}
-	if len(legacyIdx.Tags) != 1 || legacyIdx.Tags[0].Color != "neon-cyan" {
-		t.Fatalf("expected forward-compatible tag color preserved, got %+v", legacyIdx.Tags)
-	}
-	if NormalizeTagColor(legacyIdx.Tags[0].Color) != TagColorBlue {
-		t.Fatalf("expected unknown tag color to normalize to blue, got %q", NormalizeTagColor(legacyIdx.Tags[0].Color))
-	}
-
-	rawV2 := bytes.Replace(rawV1, []byte("version: 1"), []byte("version: 2"), 1)
-	if _, err := DecodeYaml(rawV2); err == nil {
-		t.Fatal("expected unsupported version 2 to fail")
-	}
-
-	// Unknown tag reference on app must fail Validate.
-	badRef := legacyIdx.Clone()
-	badRef.Apps[0].Tags = []string{NewTagId()}
-	if err := Validate(badRef); err == nil {
-		t.Fatal("expected Validate to fail for unknown app tag reference")
-	}
-}
-
-func TestIconsZipDropsOrphansAndDeterministic(t *testing.T) {
-	iconUsed, pngUsed := makeTestIcon(t, color.NRGBA{R: 0x20, G: 0x40, B: 0x60, A: 0xff})
-	iconOrphan, pngOrphan := makeTestIcon(t, color.NRGBA{R: 0x99, G: 0x11, B: 0x22, A: 0xff})
-
-	zip1, af1, err := BuildIconsZip(
-		map[string][]byte{
-			iconUsed:   pngUsed,
-			iconOrphan: pngOrphan,
-		},
-		[]string{iconUsed, iconUsed},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zip2, af2, err := BuildIconsZip(
-		map[string][]byte{iconUsed: pngUsed},
-		[]string{iconUsed},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if af1.Sha256 != af2.Sha256 || !bytes.Equal(zip1, zip2) {
-		t.Fatal("expected orphan removal and deterministic icons.zip output")
-	}
-	unpacked, err := ReadIconsZip(zip1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(unpacked) != 1 || unpacked[iconUsed] == nil {
-		t.Fatalf("expected only used icon, got %v", unpacked)
-	}
-
-	emptyZip, emptyFile, err := BuildIconsZip(map[string][]byte{iconUsed: pngUsed}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(emptyZip) != 0 || emptyFile.Size != 0 || emptyFile.Sha256 != "" {
-		t.Fatalf("expected empty icons output, got zip=%d file=%+v", len(emptyZip), emptyFile)
-	}
-}
-
-func TestReleaseOpsDedupUpsertRemoveAndGroups(t *testing.T) {
-	now := time.Date(2_026, time.December, 4, 15, 0, 0, 0, time.UTC)
-	if got := NextReleaseId(now, nil); got != "2026-12-04-001" {
-		t.Fatalf("NextReleaseId empty = %q", got)
-	}
-	if got := NextReleaseId(now, []string{"2026-12-03-004", "2026-12-04-001", "2026-12-04-003"}); got != "2026-12-04-004" {
-		t.Fatalf("NextReleaseId seq = %q", got)
-	}
-	if got := CanonicalAssetName("com.example app", "1.2 (beta)", "10/2", "abcdef0123456789"); got != "com.example.app-1.2.beta-10.2-abcdef01.ipa" {
-		t.Fatalf("CanonicalAssetName = %q", got)
-	}
-	if got := CanonicalAssetName("ru.rshb.dbo", "22.10.2", "22.10.2", "ef91c40a54319223"); got != "ru.rshb.dbo-22.10.2-ef91c40a.ipa" {
-		t.Fatalf("CanonicalAssetName same version/build = %q", got)
-	}
-	if got := CanonicalAssetName("ru.rshb.dbo", "22.10.2", "", "ef91c40a54319223"); got != "ru.rshb.dbo-22.10.2-ef91c40a.ipa" {
-		t.Fatalf("CanonicalAssetName empty build = %q", got)
-	}
+func TestProjectV1ProjectionAndV2ForwardCompat(t *testing.T) {
+	iconB, _ := makeTestIcon(t, color.NRGBA{R: 0xe0, G: 0x30, B: 0x40, A: 0xff})
+	prodId := NewProductId()
+	badgeTagId := NewTagId()
 
 	idx := Index{
-		Version: FormatVersion,
-		Store: StoreMeta{
-			Id:       DefStoreId,
-			Name:     DefStoreName,
-			FilesUrl: DefStoreFilesUrl,
+		Version:     FormatVersion,
+		Store:       StoreMeta{Id: DefStoreId, Name: DefStoreName, FilesUrl: DefStoreFilesUrl},
+		ReleaseId:   "2026-12-09-001",
+		IconsSha256: repeatHex("ab", sha256HexLen),
+		Categories:  []Category{{Id: "banks", Name: LocalizedText{"en": "Banks", "ru": "Банки"}}},
+		Tags: []Tag{
+			{Id: badgeTagId, Name: LocalizedText{"en": "Featured"}, Color: TagColorPurple, Weight: 99, Aliases: []string{"Feat"}},
 		},
-		ReleaseId: "2026-12-03-001",
-		Icons: &AssetFile{
-			Path:   "2026-12-03-001/icons.zip",
-			Size:   100,
-			Sha256: repeatHex("11", sha256HexLen),
+		Products: []Product{
+			{Id: prodId, Name: "Т-Банк", Aliases: []string{"Тинькофф"}, Country: "ru", Categories: []string{"banks"}, Tags: []string{badgeTagId}},
 		},
-		Apps: []App{},
-	}
-
-	v2 := Version{
-		Version: "2.0",
-		Build:   "20",
-		CdHash:  repeatHex("a2", cdHashHexLen),
-		File: AssetFile{
-			Path:   "2026-12-03-001/com.example.app-2.0-20-22222222.ipa",
-			Size:   2_000,
-			Sha256: repeatHex("22", sha256HexLen),
-		},
-	}
-	v1 := Version{
-		Version: "1.0",
-		Build:   "10",
-		CdHash:  repeatHex("a1", cdHashHexLen),
-		File: AssetFile{
-			Path:   "2026-12-01-001/com.example.app-1.0-10-11111111.ipa",
-			Size:   1_000,
-			Sha256: repeatHex("11", sha256HexLen),
-		},
-	}
-
-	UpsertVersion(&idx, App{BundleId: "com.example.app", Name: "New Name", AppId: 200, ArtistName: "New Dev"}, v2)
-	// Adding older version later must NOT overwrite newer app-level Name/AppId.
-	UpsertVersion(&idx, App{BundleId: "com.example.app", Name: "Old Name", AppId: 100}, v1)
-	if idx.Apps[0].Name != "New Name" || idx.Apps[0].AppId != 200 || idx.Apps[0].Versions[0].Version != "2.0" {
-		t.Fatalf("unexpected UpsertVersion state: %+v", idx.Apps[0])
-	}
-
-	// RetagDraft updates draft releaseId & draft-local paths, keeping older published paths intact.
-	RetagDraft(&idx, "2026-12-03-001", "2026-12-04-001")
-	if idx.ReleaseId != "2026-12-04-001" || idx.Icons.Path != "2026-12-04-001/icons.zip" {
-		t.Fatalf("RetagDraft failed on root/icons: %+v", idx)
-	}
-	if idx.Apps[0].Versions[0].File.Path != "2026-12-04-001/com.example.app-2.0-20-22222222.ipa" {
-		t.Fatalf("RetagDraft did not retag draft version path: %s", idx.Apps[0].Versions[0].File.Path)
-	}
-	if idx.Apps[0].Versions[1].File.Path != "2026-12-01-001/com.example.app-1.0-10-11111111.ipa" {
-		t.Fatalf("RetagDraft touched published version path: %s", idx.Apps[0].Versions[1].File.Path)
-	}
-
-	// Deduplication checks.
-	var dupErr *DuplicateError
-	if err := CheckDuplicate(idx, "com.example.app", "2.0", "20", v2.CdHash, false); !errors.As(err, &dupErr) || dupErr.Kind != DuplicateCdHash {
-		t.Fatalf("expected DuplicateCdHash, got %v", err)
-	}
-	if err := CheckDuplicate(idx, "com.example.app", "2.0", "20", v2.CdHash, true); err == nil {
-		t.Fatal("expected cdHash duplicate to stay rejected even with allowSameVersion=true")
-	}
-	if err := CheckDuplicate(idx, "com.example.app", "2.0", "20", repeatHex("ff", cdHashHexLen), false); !errors.As(err, &dupErr) || dupErr.Kind != DuplicateVersion {
-		t.Fatalf("expected DuplicateVersion, got %v", err)
-	}
-	if err := CheckDuplicate(idx, "com.example.app", "2.0", "20", repeatHex("ff", cdHashHexLen), true); err != nil {
-		t.Fatalf("expected allowSameVersion=true to permit different cdHash, got %v", err)
-	}
-
-	// Tags, weights, colors, app private aliases, manual app name edits, and preserving metadata on UpsertVersion/RemoveVersion.
-	tag1, err := SaveTag(&idx, "", "Example", TagColorPurple, 5, []string{"Ex"}, []string{"com.example.app"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ValidTagId(tag1.Id) || tag1.Color != TagColorPurple || tag1.Weight != 5 {
-		t.Fatalf("unexpected created tag: %+v", tag1)
-	}
-	tag2, err := SaveTag(&idx, "", "Banking", "", 20, nil, []string{"com.example.app"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tag2.Color != TagColorBlue || tag2.Weight != 20 {
-		t.Fatalf("expected empty color to default to blue and weight 20, got %+v", tag2)
-	}
-
-	UpsertVersion(&idx, App{BundleId: "com.example.other", Name: "Other"}, Version{
-		Version: "1.0",
-		Build:   "1",
-		CdHash:  repeatHex("b1", cdHashHexLen),
-		File: AssetFile{
-			Path:   "2026-12-04-001/com.example.other-1.0-1-33333333.ipa",
-			Size:   1_500,
-			Sha256: repeatHex("33", sha256HexLen),
-		},
-	})
-
-	// UpdateAppMeta updates manual app name, multiple public tags (sorted higher weight first), and private aliases.
-	if err := UpdateAppMeta(&idx, "com.example.app", "Renamed Example", []string{tag1.Id, tag2.Id}, []string{"PrivAlias"}); err != nil {
-		t.Fatal(err)
-	}
-	// Adding a newer version preserves existing tags & private aliases.
-	UpsertVersion(&idx, App{BundleId: "com.example.app", Name: "From IPA"}, Version{
-		Version: "3.0",
-		Build:   "30",
-		CdHash:  repeatHex("a3", cdHashHexLen),
-		File: AssetFile{
-			Path:   "2026-12-04-001/com.example.app-3.0-30-44444444.ipa",
-			Size:   3_000,
-			Sha256: repeatHex("44", sha256HexLen),
-		},
-	})
-	app, _, _ := FindApp(idx, "com.example.app")
-	if len(app.Tags) != 2 || app.Tags[0] != tag2.Id || len(app.Aliases) != 1 || app.Aliases[0] != "PrivAlias" {
-		t.Fatalf("expected UpsertVersion to preserve weight-sorted tags & aliases, got %+v", app)
-	}
-
-	// Sync membership via SaveTag (rename tag1 and move membership to com.example.other) and DeleteTag.
-	if _, err := SaveTag(&idx, tag1.Id, "Example Renamed", TagColorGreen, 100, []string{"Ex", "Ex2"}, []string{"com.example.other"}); err != nil {
-		t.Fatal(err)
-	}
-	app, _, _ = FindApp(idx, "com.example.app")
-	otherApp, _, _ := FindApp(idx, "com.example.other")
-	if len(app.Tags) != 1 || app.Tags[0] != tag2.Id {
-		t.Fatalf("expected SaveTag membership removal on com.example.app, got %+v", app.Tags)
-	}
-	if len(otherApp.Tags) != 1 || otherApp.Tags[0] != tag1.Id {
-		t.Fatalf("expected SaveTag membership attachment on com.example.other, got %+v", otherApp.Tags)
-	}
-	if _, err := DeleteTag(&idx, tag2.Id); err != nil {
-		t.Fatal(err)
-	}
-	app, _, _ = FindApp(idx, "com.example.app")
-	if len(app.Tags) != 0 {
-		t.Fatalf("expected DeleteTag to strip tag2 from com.example.app, got %+v", app.Tags)
-	}
-
-	// Remove all versions of com.example.app -> cleanly removes app without affecting other tags.
-	RemoveVersion(&idx, "com.example.app", repeatHex("a3", cdHashHexLen), nil)
-	if _, ok := RemoveVersion(&idx, "com.example.app", v2.CdHash, func(v Version) *App {
-		return &App{Name: "Old Name", AppId: 100}
-	}); !ok {
-		t.Fatal("expected RemoveVersion v2 to succeed")
-	}
-	app, _, _ = FindApp(idx, "com.example.app")
-	if app.Name != "Old Name" || app.AppId != 100 {
-		t.Fatalf("expected metadata refreshed from v1, got %+v", app)
-	}
-	RemoveVersion(&idx, "com.example.app", v1.CdHash, nil)
-	if _, _, found := FindApp(idx, "com.example.app"); found {
-		t.Fatal("expected com.example.app removed after last version")
-	}
-
-	sums := string(FormatChecksums(map[string]string{
-		"index.zip": repeatHex("aa", sha256HexLen),
-		"app.ipa":   repeatHex("bb", sha256HexLen),
-	}))
-	if !strings.HasPrefix(sums, repeatHex("bb", sha256HexLen)+"  app.ipa\n") {
-		t.Fatalf("unexpected SHA256SUMS:\n%s", sums)
-	}
-	notes := FormatReleaseNotes(idx, ReleaseDiff{
-		Added: []VersionRef{
-			{BundleId: "ru.autoins.rsa", Version: "2.6", Build: "2088"},
-			{BundleId: "com.example.other", Version: "1.0", Build: "1"},
-			{BundleId: "com.example.plain", Version: "3.0", Build: "3.0"},
-			{BundleId: "ru.autoins.rsa", Version: "2.4.4", Build: "1535"},
-		},
-		Removed:     []VersionRef{{BundleId: "com.example.app", Version: "2.0", Build: "20"}},
-		TagsUpdated: []string{"Example Renamed"},
-		AppsUpdated: []string{"com.example.other"},
-	})
-	for _, want := range []string{
-		"Release `2026-12-04-001` — 1 app (1 version total).",
-		"### Added",
-		"- [Example Renamed]: `com.example.other` v1.0 (`1`)",
-		"- `com.example.plain` v3.0\n",
-		"- `ru.autoins.rsa` v2.4.4 (`1535`); v2.6 (`2088`)\n",
-		"### Removed",
-		"- `com.example.app` v2.0 (`20`)",
-		"### Tags updated",
-		"- Example Renamed",
-		"### Apps updated",
-		"- `com.example.other`",
-	} {
-		if !strings.Contains(notes, want) {
-			t.Fatalf("missing %q in release notes:\n%s", want, notes)
-		}
-	}
-	if strings.Count(notes, "`ru.autoins.rsa`") != 1 {
-		t.Fatalf("expected single line for ru.autoins.rsa:\n%s", notes)
-	}
-}
-
-func TestReleasedAtRoundTripNormalizationAndValidation(t *testing.T) {
-	idx := Index{
-		Version: FormatVersion,
-		Store: StoreMeta{
-			Id:       DefStoreId,
-			Name:     DefStoreName,
-			FilesUrl: DefStoreFilesUrl,
-		},
-		ReleaseId: "2026-12-05-001",
-		Apps: []App{
+		Bundles: []Bundle{
 			{
-				BundleId: "com.example.dates",
-				Name:     "Dates App",
+				Id:            "com.tinkoff.clone",
+				ProductId:     prodId,
+				AppStoreId:    123_456,
+				Name:          "Clone App",
+				DeveloperName: "Clone Dev",
+				DeveloperId:   777,
+				Icon:          iconB,
+				Country:       "ru",
+				Categories:    []string{"banks"},
+				Tags:          []string{badgeTagId},
 				Versions: []Version{
 					{
-						Version:    "2.0",
-						Build:      "200",
-						ReleasedAt: "2024-11-18T17:25:00+03:00",
-						CdHash:     repeatHex("d2", cdHashHexLen),
-						File: AssetFile{
-							Path:   "2026-12-05-001/dates-2.0.ipa",
-							Size:   2_048,
-							Sha256: repeatHex("b2", sha256HexLen),
-						},
-					},
-					{
 						Version: "1.0",
-						Build:   "100",
-						CdHash:  repeatHex("d1", cdHashHexLen),
+						Build:   "10",
+						CdHash:  repeatHex("11", cdHashHexLen),
 						File: AssetFile{
-							Path:   "2026-12-05-001/dates-1.0.ipa",
+							Path:   "2026-12-09-001/com.tinkoff.clone-1.0-10-11111111.ipa",
 							Size:   1_024,
-							Sha256: repeatHex("b1", sha256HexLen),
+							Sha256: repeatHex("22", sha256HexLen),
 						},
 					},
 				},
@@ -512,86 +238,227 @@ func TestReleasedAtRoundTripNormalizationAndValidation(t *testing.T) {
 		},
 	}
 
-	raw, err := EncodeYaml(idx)
+	legacyZip, legacyYaml, err := BuildLegacyIndexZip(idx, 4_096)
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(raw)
-	if !strings.Contains(text, `releasedAt: "2024-11-18T14:25:00Z"`) {
-		t.Fatalf("expected normalized UTC releasedAt in YAML:\n%s", text)
+	legacyText := string(legacyYaml)
+	if !strings.Contains(legacyText, "version: 1") || !strings.Contains(legacyText, `path: "2026-12-09-001/icons.zip"`) {
+		t.Fatalf("unexpected v1 YAML header:\n%s", legacyText)
 	}
-	if strings.Count(text, "releasedAt:") != 1 {
-		t.Fatalf("expected empty releasedAt to be omitted:\n%s", text)
+	if !strings.Contains(legacyText, `name: "Т-Банк"`) || strings.Contains(legacyText, "Featured") || strings.Contains(legacyText, "categories:") || strings.Contains(legacyText, "country:") || strings.Contains(legacyText, "color:") {
+		t.Fatalf("v1 projection must include only products->tags without color/categories/country/v2-tags:\n%s", legacyText)
 	}
 
-	decoded, err := DecodeYaml(raw)
+	// Legacy v1 archive is written as index.yaml for old clients, and rejected by v2 readers.
+	zr, err := zip.NewReader(bytes.NewReader(legacyZip), int64(len(legacyZip)))
+	if err != nil || len(zr.File) != 1 || zr.File[0].Name != LegacyIndexFilename {
+		t.Fatalf("expected single %s entry in legacy zip, err=%v", LegacyIndexFilename, err)
+	}
+	if _, err := ReadIndexZip(legacyZip); err == nil {
+		t.Fatalf("expected ReadIndexZip to reject legacy v1 archive")
+	}
+	if _, err := DecodeYaml(legacyYaml); err == nil {
+		t.Fatalf("expected DecodeYaml to reject legacy v1 YAML")
+	}
+
+	v2Yaml, err := EncodeYaml(idx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := decoded.Apps[0].Versions[0].ReleasedAt; got != "2024-11-18T14:25:00Z" {
-		t.Fatalf("decoded ReleasedAt = %q, want 2024-11-18T14:25:00Z", got)
-	}
-	if got := decoded.Apps[0].Versions[1].ReleasedAt; got != "" {
-		t.Fatalf("expected empty ReleasedAt on v1.0, got %q", got)
+	// Future version 3 returns ErrUnsupportedVersion.
+	rawV3 := bytes.Replace(v2Yaml, []byte("version: 2"), []byte("version: 3"), 1)
+	if _, err := DecodeYaml(rawV3); !errors.Is(err, ErrUnsupportedVersion) {
+		t.Fatalf("expected ErrUnsupportedVersion for version 3, got %v", err)
 	}
 
-	invalid := idx
-	invalid.Apps = append([]App(nil), idx.Apps...)
-	invalid.Apps[0].Versions = []Version{idx.Apps[0].Versions[0]}
-	invalid.Apps[0].Versions[0].ReleasedAt = "not-a-date"
-	if err := Validate(invalid); err == nil {
-		t.Fatal("expected Validate to fail for invalid releasedAt")
+	// Unknown optional fields in v2 YAML are ignored cleanly for forward compatibility.
+	rawWithFuture := bytes.Replace(v2Yaml, []byte(`build: "10"`), []byte("build: \"10\"\n        futureField: true"), 1)
+	decodedFuture, err := DecodeYaml(rawWithFuture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decodedFuture.Bundles[0].DeveloperName != "Clone Dev" {
+		t.Fatalf("unexpected decoded v2 index with futureField: %+v", decodedFuture)
 	}
 }
 
-func TestFormatReleaseNotesSorting(t *testing.T) {
-	tagRshb := NewTagId()
-	tagAlpha := NewTagId()
-	tagBank := NewTagId()
+func TestVersionsSortedByReleasedAtDescThenNatural(t *testing.T) {
 	idx := Index{
 		Version:   FormatVersion,
-		ReleaseId: "2026-12-05-001",
-		Tags: []Tag{
-			{Id: tagRshb, Name: "РСХБ", Weight: 100},
-			{Id: tagAlpha, Name: "alpha"},
-			{Id: tagBank, Name: "Банк", Weight: 10},
-		},
-		Apps: []App{
-			{BundleId: "ru.rutube.main", Name: "Rutube", Versions: []Version{{Version: "46.6", Build: "46.6.8", CdHash: repeatHex("01", cdHashHexLen), File: AssetFile{Path: "p1", Size: 1, Sha256: repeatHex("11", sha256HexLen)}}}},
-			{BundleId: "ru.ideast.GazpromAZS-iOS", Name: "Gazprom", Versions: []Version{{Version: "7.11.0", Build: "6", CdHash: repeatHex("02", cdHashHexLen), File: AssetFile{Path: "p2", Size: 1, Sha256: repeatHex("12", sha256HexLen)}}}},
-			{BundleId: "ru.rshb.dbo", Name: "RSHB", Tags: []string{tagRshb, tagBank}, Versions: []Version{{Version: "22.10.2", Build: "22.10.2", CdHash: repeatHex("03", cdHashHexLen), File: AssetFile{Path: "p3", Size: 1, Sha256: repeatHex("13", sha256HexLen)}}}},
-			{BundleId: "ru.autoins.rsa", Name: "Autoins", Tags: []string{tagRshb}, Versions: []Version{
-				{Version: "2.4.4", Build: "1535", CdHash: repeatHex("04", cdHashHexLen), File: AssetFile{Path: "p4", Size: 1, Sha256: repeatHex("14", sha256HexLen)}},
-				{Version: "2.6", Build: "2088", CdHash: repeatHex("05", cdHashHexLen), File: AssetFile{Path: "p5", Size: 1, Sha256: repeatHex("15", sha256HexLen)}},
-			}},
-			{BundleId: "com.zeta.app", Name: "Zeta", Tags: []string{tagAlpha}, Versions: []Version{{Version: "1.0", Build: "1", CdHash: repeatHex("06", cdHashHexLen), File: AssetFile{Path: "p6", Size: 1, Sha256: repeatHex("16", sha256HexLen)}}}},
+		Store:     StoreMeta{Id: DefStoreId, Name: DefStoreName, FilesUrl: DefStoreFilesUrl},
+		ReleaseId: "2026-12-09-001",
+		Bundles: []Bundle{
+			{
+				Id:   "com.example.mimic",
+				Name: "Mimic",
+				Versions: []Version{
+					// Higher version number, older release date -> should sort AFTER newest releasedAt.
+					{
+						Version:    "9.0.0",
+						Build:      "900",
+						ReleasedAt: "2026-12-01T10:00:00Z",
+						CdHash:     repeatHex("a1", cdHashHexLen),
+						File:       AssetFile{Path: "2026-12-09-001/a.ipa", Size: 100, Sha256: repeatHex("b1", sha256HexLen)},
+					},
+					// Empty releasedAt -> always after dated versions.
+					{
+						Version: "12.0.0",
+						Build:   "1200",
+						CdHash:  repeatHex("a3", cdHashHexLen),
+						File:    AssetFile{Path: "2026-12-09-001/c.ipa", Size: 100, Sha256: repeatHex("b3", sha256HexLen)},
+					},
+					// Newer mimicry with lower semver -> MUST be first.
+					{
+						Version:    "2.18.1",
+						Build:      "2181",
+						ReleasedAt: "2026-12-08T10:00:00Z",
+						CdHash:     repeatHex("a2", cdHashHexLen),
+						File:       AssetFile{Path: "2026-12-09-001/b.ipa", Size: 100, Sha256: repeatHex("b2", sha256HexLen)},
+					},
+				},
+			},
 		},
 	}
 
-	notes := FormatReleaseNotes(idx, ReleaseDiff{
-		Added: []VersionRef{
-			{BundleId: "ru.rutube.main", Version: "46.6", Build: "46.6.8"},
-			{BundleId: "ru.rshb.dbo", Version: "22.10.2", Build: "22.10.2"},
-			{BundleId: "ru.ideast.GazpromAZS-iOS", Version: "7.11.0", Build: "6"},
-			{BundleId: "ru.autoins.rsa", Version: "2.6", Build: "2088"},
-			{BundleId: "ru.autoins.rsa", Version: "2.4.4", Build: "1535"},
-			{BundleId: "com.zeta.app", Version: "1.0", Build: "1"},
-		},
-		TagsUpdated: []string{"РСХБ", "alpha"},
-	})
+	Canonicalize(&idx)
+	vers := idx.Bundles[0].Versions
+	if vers[0].Version != "2.18.1" || vers[1].Version != "9.0.0" || vers[2].Version != "12.0.0" {
+		t.Fatalf("unexpected version sort order: %+v", vers)
+	}
+}
 
-	want := "Release `2026-12-05-001` — 5 apps (6 versions total).\n" +
-		"\n### Added\n" +
-		"- [alpha]: `com.zeta.app` v1.0 (`1`)\n" +
-		"- [РСХБ]: `ru.autoins.rsa` v2.4.4 (`1535`); v2.6 (`2088`)\n" +
-		"- [РСХБ, Банк]: `ru.rshb.dbo` v22.10.2\n" +
-		"- `ru.ideast.GazpromAZS-iOS` v7.11.0 (`6`)\n" +
-		"- `ru.rutube.main` v46.6 (`46.6.8`)\n" +
-		"\n### Tags updated\n" +
-		"- alpha\n" +
-		"- РСХБ\n"
-	if notes != want {
-		t.Fatalf("unexpected release notes order:\ngot:\n%s\nwant:\n%s", notes, want)
+func TestV2OpsCategoriesProductsTagsBundlesAndReleaseNotes(t *testing.T) {
+	now := time.Date(2_026, time.December, 9, 15, 0, 0, 0, time.UTC)
+	if got := NextReleaseId(now, nil); got != "2026-12-09-001" {
+		t.Fatalf("NextReleaseId empty = %q", got)
+	}
+	if got := NextReleaseId(now, []string{"2026-12-08-004", "2026-12-09-001", "2026-12-09-003"}); got != "2026-12-09-004" {
+		t.Fatalf("NextReleaseId seq = %q", got)
+	}
+	if !ValidCategoryId("social-networks") || ValidCategoryId("-bad") || ValidCategoryId("Bad") {
+		t.Fatal("unexpected ValidCategoryId behavior")
+	}
+	if !ValidCountryCode("ru") || ValidCountryCode("RU") || ValidCountryCode("rus") {
+		t.Fatal("unexpected ValidCountryCode behavior")
+	}
+
+	iconNew, _ := makeTestIcon(t, color.NRGBA{R: 0x01, G: 0x02, B: 0x03, A: 0xff})
+	iconOld, _ := makeTestIcon(t, color.NRGBA{R: 0x10, G: 0x20, B: 0x30, A: 0xff})
+
+	idx := Index{
+		Version:   FormatVersion,
+		Store:     StoreMeta{Id: DefStoreId, Name: DefStoreName, FilesUrl: DefStoreFilesUrl},
+		ReleaseId: "2026-12-08-001",
+		Bundles:   []Bundle{},
+	}
+
+	vOld := Version{
+		Version:    "1.0",
+		Build:      "10",
+		ReleasedAt: "2026-12-01T00:00:00Z",
+		CdHash:     repeatHex("a1", cdHashHexLen),
+		File:       AssetFile{Path: "2026-12-01-001/com.example.app-1.0-10-11111111.ipa", Size: 1_000, Sha256: repeatHex("11", sha256HexLen)},
+	}
+	vNew := Version{
+		Version:    "2.0",
+		Build:      "20",
+		ReleasedAt: "2026-12-05T00:00:00Z",
+		CdHash:     repeatHex("a2", cdHashHexLen),
+		File:       AssetFile{Path: "2026-12-08-001/com.example.app-2.0-20-22222222.ipa", Size: 2_000, Sha256: repeatHex("22", sha256HexLen)},
+	}
+
+	UpsertVersion(&idx, Bundle{Id: "com.example.app", Name: "New Name", AppStoreId: 200, DeveloperName: "New Dev", Icon: iconNew}, vNew)
+	UpsertVersion(&idx, Bundle{Id: "com.example.app", Name: "Old Name", AppStoreId: 100, Icon: iconOld}, vOld)
+	if idx.Bundles[0].Name != "New Name" || idx.Bundles[0].Icon != iconNew || idx.Bundles[0].Versions[0].Version != "2.0" {
+		t.Fatalf("unexpected UpsertVersion state: %+v", idx.Bundles[0])
+	}
+
+	RetagDraft(&idx, "2026-12-08-001", "2026-12-09-001")
+	if idx.ReleaseId != "2026-12-09-001" || idx.Bundles[0].Versions[0].File.Path != "2026-12-09-001/com.example.app-2.0-20-22222222.ipa" {
+		t.Fatalf("RetagDraft failed: %+v", idx)
+	}
+	if idx.Bundles[0].Versions[1].File.Path != "2026-12-01-001/com.example.app-1.0-10-11111111.ipa" {
+		t.Fatalf("RetagDraft modified historical version path: %s", idx.Bundles[0].Versions[1].File.Path)
+	}
+
+	// Category create + slug rename + membership sync + delete cleanup.
+	if _, err := SaveCategory(&idx, "", "finance", LocalizedText{"en": "Finance", "ru": "Финансы"}, []string{"Money"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	tag1, err := SaveTag(&idx, "", LocalizedText{"en": "Russian", "ru": "Русский"}, nil, TagColorBlue, 10, nil, []string{"com.example.app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prod1, err := SaveProduct(&idx, "", "Example Product", []string{"ExProd"}, iconNew, "RU", []string{"finance"}, []string{tag1.Id}, []string{"com.example.app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _, _ := FindBundle(idx, "com.example.app"); b.ProductId != prod1.Id {
+		t.Fatalf("expected SaveProduct to link bundle, got %q", b.ProductId)
+	}
+	if _, err := SaveCategory(&idx, "finance", "banks", LocalizedText{"en": "Banks", "ru": "Банки"}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, _ := FindProduct(idx, prod1.Id); !slices.Equal(p.Categories, []string{"banks"}) {
+		t.Fatalf("expected SaveCategory rename to update product ref, got %v", p.Categories)
+	}
+	if _, err := SaveCategory(&idx, "banks", "banks", LocalizedText{"en": "Banks", "ru": "Банки"}, nil, []string{}, []string{"com.example.app"}); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, _ := FindProduct(idx, prod1.Id); len(p.Categories) != 0 {
+		t.Fatalf("expected SaveCategory membership sync to detach product, got %v", p.Categories)
+	}
+	if b, _, _ := FindBundle(idx, "com.example.app"); !slices.Equal(b.Categories, []string{"banks"}) {
+		t.Fatalf("expected SaveCategory membership sync to attach bundle, got %v", b.Categories)
+	}
+	if err := UpdateBundleMeta(&idx, "com.example.app", prod1.Id, "Renamed Bundle", "KZ", []string{"banks"}, []string{tag1.Id}, []string{"Alias"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _, _ := FindBundle(idx, "com.example.app"); b.Country != "kz" || b.Name != "Renamed Bundle" {
+		t.Fatalf("unexpected UpdateBundleMeta result: %+v", b)
+	}
+
+	diff := ComputeDiff(nil, idx)
+	notes := FormatReleaseNotes(idx, nil, diff)
+	for _, want := range []string{
+		"Release `2026-12-09-001` — 1 bundle (2 versions total).",
+		"### Bundles added — 1 bundle (2 versions)",
+		"[Example Product, Russian]: `com.example.app`",
+		"### Products added — 1 product",
+		"### Categories added — 1 category",
+		"### Tags added — 1 tag",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Fatalf("missing %q in notes:\n%s", want, notes)
+		}
+	}
+
+	if _, err := DeleteCategory(&idx, "banks"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DeleteTag(&idx, tag1.Id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DeleteProduct(&idx, prod1.Id); err != nil {
+		t.Fatal(err)
+	}
+	if b, _, _ := FindBundle(idx, "com.example.app"); b.ProductId != "" || len(b.Categories) != 0 || len(b.Tags) != 0 {
+		t.Fatalf("expected delete cascades to clear refs on bundle, got %+v", b)
+	}
+	if _, ok := RemoveVersion(&idx, "com.example.app", vNew.CdHash, func(v Version) *Bundle {
+		return &Bundle{Name: "Old Name", AppStoreId: 100}
+	}); !ok {
+		t.Fatal("RemoveVersion failed")
+	}
+	if b, _, _ := FindBundle(idx, "com.example.app"); b.Name != "Old Name" || b.AppStoreId != 100 {
+		t.Fatalf("expected metadata refreshed from remaining version, got %+v", b)
+	}
+	if removed, ok := DeleteBundle(&idx, "com.example.app"); !ok || removed.Id != "com.example.app" || len(idx.Bundles) != 0 {
+		t.Fatalf("expected DeleteBundle to remove bundle, ok=%v removed=%+v remaining=%d", ok, removed, len(idx.Bundles))
+	}
+	if _, ok := DeleteBundle(&idx, "com.example.app"); ok {
+		t.Fatal("expected DeleteBundle on missing bundle to return false")
 	}
 }
 

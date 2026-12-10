@@ -124,6 +124,14 @@ func TestFairPlayKeySelectionAndVerifyPriv(t *testing.T) {
 	copy(righ[:4], "tool")
 	rawSinf := buildTestSinf(user, keyId, modelKey, "Appleseum", righ, bytes.Repeat([]byte{0xaa}, 16), bytes.Repeat([]byte{0xbb}, 16), bytes.Repeat([]byte{0xcc}, 16))
 
+	gotUser, gotKeyId, err := SinfSelector(rawSinf)
+	if err != nil || gotUser != user || gotKeyId != keyId {
+		t.Fatalf("SinfSelector(valid) = (0x%x, %d, %v), want (0x%x, %d, nil)", gotUser, gotKeyId, err, user, keyId)
+	}
+	if _, _, err := SinfSelector([]byte("invalid")); err == nil {
+		t.Fatal("SinfSelector(invalid) unexpectedly succeeded")
+	}
+
 	ok, err := VerifySinfPriv(rawSinf, user, keyId, modelKey)
 	if err != nil || !ok {
 		t.Fatalf("VerifySinfPriv(valid) = (%t, %v), want true", ok, err)

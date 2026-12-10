@@ -40,14 +40,21 @@ watch(showingStore, (on) => {
 })
 const showingAppStore = computed(() => !showingStore.value)
 const signedIn = computed(() => Boolean(props.state.account))
+const appStoreMounted = ref(showingAppStore.value && signedIn.value)
+watch(
+  () => showingAppStore.value && signedIn.value,
+  (on) => {
+    if (on) appStoreMounted.value = true
+  },
+)
 const sections = computed(() => [
-  { value: 'appstore' as const, label: t.value.sourceAppStore, icon: 'app' },
   {
     value: 'store' as const,
     label: t.value.sourceAppleseumStore,
     icon: 'library',
     accent: true,
   },
+  { value: 'appstore' as const, label: t.value.sourceAppStore, icon: 'app' },
 ])
 const { code: errorCode, message: error } = useErrorMessage()
 const list = reactive(
@@ -207,6 +214,7 @@ function startDownloads(versions: DownloadVersion[]) {
         </ul>
       </div>
       <AppTable
+        v-if="appStoreMounted"
         v-show="showingAppStore && signedIn"
         v-model:query="list.query"
         :list="list"
@@ -384,6 +392,13 @@ button.appstore-signin-link:hover {
     font-size: var(--xs);
     line-height: 1;
     font-variant-numeric: tabular-nums;
+  }
+  .panel.appstore-signin-panel {
+    margin-top: var(--s2);
+    padding: var(--s4);
+  }
+  .appstore-signin-panel .section-icon {
+    margin-bottom: var(--s3);
   }
 }
 </style>

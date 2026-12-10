@@ -248,7 +248,7 @@ func (w *Workspace) install(ctx context.Context, session account.Session, input 
 	label := cmp.Or(identity.Account.Email, identity.Account.Name)
 	w.mu.Unlock()
 	if !automatic {
-		w.startDrmFetch(identity.Owner, label)
+		w.startDrmFetch(identity.Owner, label, true)
 	}
 	return nil
 }

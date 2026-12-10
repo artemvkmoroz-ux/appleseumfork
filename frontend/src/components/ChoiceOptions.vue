@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
+import { matchesSearchDoc, prepareSearchDoc, prepareSearchQuery } from '../api/searchNorm.ts'
 import Icon from './Icon.vue'
 import { t } from '../i18n/index.ts'
 
 const props = defineProps<{
   modelValue: string | string[]
   label: string
-  options: ReadonlyArray<{ value: string; label: string; detail?: string }>
+  options: ReadonlyArray<{ value: string; label: string; detail?: string; keywords?: string }>
   mobile: boolean
   clearValue?: string
 }>()
@@ -20,21 +21,16 @@ const height = ref<string>()
 const id = useId()
 const searchable = computed(() => props.options.length > 10)
 
-const normalize = (value: string) =>
-  value
-    .normalize('NFKD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase()
-
 const indexed = computed(() =>
   props.options.map((option) => ({
     ...option,
-    text: normalize(option.label + ' ' + (option.detail ?? '') + ' ' + option.value),
+    doc: prepareSearchDoc([option.label, option.detail ?? '', option.keywords ?? '', option.value]),
   })),
 )
 const filtered = computed(() => {
-  const terms = normalize(query.value).trim().split(/\s+/)
-  return indexed.value.filter((option) => terms.every((term) => option.text.includes(term)))
+  const q = prepareSearchQuery(query.value)
+  if (!q.norm) return q.hasInput ? [] : indexed.value
+  return indexed.value.filter((option) => matchesSearchDoc(option.doc, q))
 })
 const activeId = computed(() =>
   filtered.value[active.value] ? `${id}-${active.value}` : undefined,
@@ -180,7 +176,7 @@ onMounted(async () => {
   gap: var(--s2);
   border: 1px solid var(--line);
   border-radius: var(--r2);
-  padding: var(--s2) var(--s3);
+  padding: 0 var(--s3);
   min-height: var(--control);
   flex-shrink: 0;
   margin-bottom: var(--s2);
@@ -191,14 +187,19 @@ onMounted(async () => {
 }
 .choice-search input {
   min-width: 0;
+  min-height: 0;
   width: 100%;
   border: 0;
+  border-radius: 0;
   outline: 0;
   margin: 0;
-  padding: 0;
+  padding: var(--s2) 0;
   background: transparent;
   color: var(--text);
   font-size: var(--md);
+}
+.choice-search input:focus-visible {
+  outline: 0;
 }
 .choice-results {
   list-style: none;

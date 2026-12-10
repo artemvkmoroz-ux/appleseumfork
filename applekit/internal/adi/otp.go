@@ -32,12 +32,13 @@ func newIdmsOtp(keyData [400]byte, streamData [32]byte) otpGenerator {
 	return otpGenerator{block: block, stream: stream, iv: chainIv(block, prefix), header: 5}
 }
 
-// Cache the CBC state after the fixed, record-dependent prefix.
-func newAmdOtp(keyData [272]byte) otpGenerator {
+// Cache the CBC state after the record-dependent prefix.
+func newAmdOtp(keyData [272]byte, streamData [32]byte) otpGenerator {
 	key := deriveAmdKey(keyData)
 	defer clear(key[:])
 	block, _ := aes.NewCipher(key[:])
-	return otpGenerator{block: block, stream: amdOtpFormat.Stream, iv: chainIv(block, amdOtpFormat.Prefix), header: 4}
+	stream, prefix := deriveAmdStream(streamData)
+	return otpGenerator{block: block, stream: stream, iv: chainIv(block, prefix), header: 4}
 }
 
 func chainIv(block cipher.Block, prefix [64]byte) (iv [16]byte) {
@@ -117,11 +118,6 @@ func expandCounter(counter uint32, stream [16]byte) (block [55]byte) {
 }
 
 var counterModuli = cryptoutil.ReadAsset[[4]uint32](formatAssets, "assets/counter-moduli.bin")
-
-var amdOtpFormat = cryptoutil.ReadAsset[struct {
-	Prefix [64]byte
-	Stream [16]byte
-}](formatAssets, "assets/amd-otp.bin")
 
 var syncChecksumCipher = cryptoutil.Aes128(cryptoutil.ReadAsset[[16]byte](formatAssets, "assets/sync-checksum.aes128.key"))
 

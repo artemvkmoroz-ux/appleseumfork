@@ -1,17 +1,23 @@
-// Package storeindex implements the appleseum-store v1 index, icon archive, and release metadata codecs.
+// Package storeindex implements the appleseum-store v2 index, legacy v1 projection, icon archive, and release metadata codecs.
 package storeindex
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 )
 
 const (
-	FormatVersion        = uint64(1)
-	IndexFilename        = "index.yaml"
-	IndexArchiveFilename = "index.zip"
-	IconsArchiveFilename = "icons.zip"
-	ChecksumsFilename    = "SHA256SUMS"
+	FormatVersion              = uint64(2)
+	LegacyFormatVersion        = uint64(1)
+	IndexFilename              = "index.v2.yaml"
+	IndexArchiveFilename       = "index.v2.zip"
+	LegacyIndexFilename        = "index.yaml"
+	LegacyIndexArchiveFilename = "index.zip"
+	IconsArchiveFilename       = "icons.zip"
+	ChecksumsFilename          = "SHA256SUMS"
 
 	DefStoreId          = "hyperion-cs/appleseum-store"
 	DefStoreName        = "Appleseum Store"
@@ -32,7 +38,9 @@ const (
 
 const (
 	iconHashHexLen     = 16
-	tagIdLen           = 36
+	uuidV4Len          = 36
+	maxCategoryIdLen   = 64
+	countryCodeLen     = 2
 	maxTagColorLen     = 32
 	cdHashHexLen       = 40
 	sha256HexLen       = 64
@@ -42,6 +50,17 @@ const (
 	maxIconsEntries    = 50_000
 	maxIconsTotalBytes = 134_217_728
 	deterministicYear  = 1_980
+)
+
+// Sentinel errors returned by storeindex validation and lookup helpers.
+var (
+	ErrUnsupportedVersion  = errors.New("storeindex: unsupported format version")
+	ErrLegacyFormatVersion = errors.New("storeindex: legacy format version")
+	ErrNotFound            = errors.New("storeindex: entity not found")
+	ErrInvalidProduct      = errors.New("storeindex: invalid product reference")
+	ErrInvalidCategory     = errors.New("storeindex: invalid category reference")
+	ErrInvalidTag          = errors.New("storeindex: invalid tag reference")
+	ErrInvalidCountry      = errors.New("storeindex: invalid country code")
 )
 
 // DuplicateKind classifies why a candidate IPA collides with an existing store version.
@@ -76,14 +95,16 @@ func NormalizeTagColor(color TagColor) TagColor {
 	return TagColorBlue
 }
 
-// Index is the root structure of index.yaml (version 1).
+// Index is the root structure of index.v2.yaml (format version 2).
 type Index struct {
-	Version   uint64     `yaml:"version" json:"version"`
-	Store     StoreMeta  `yaml:"store" json:"store"`
-	ReleaseId string     `yaml:"releaseId" json:"releaseId"`
-	Icons     *AssetFile `yaml:"icons,omitempty" json:"icons,omitempty"`
-	Tags      []Tag      `yaml:"tags,omitempty" json:"tags,omitempty"`
-	Apps      []App      `yaml:"apps" json:"apps"`
+	Version     uint64     `yaml:"version" json:"version"`
+	Store       StoreMeta  `yaml:"store" json:"store"`
+	ReleaseId   string     `yaml:"releaseId" json:"releaseId"`
+	IconsSha256 string     `yaml:"iconsSha256,omitempty" json:"iconsSha256,omitempty"`
+	Categories  []Category `yaml:"categories,omitempty" json:"categories,omitempty"`
+	Tags        []Tag      `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Products    []Product  `yaml:"products,omitempty" json:"products,omitempty"`
+	Bundles     []Bundle   `yaml:"bundles" json:"bundles"`
 }
 
 // StoreMeta describes the store identity and file download root.
@@ -102,29 +123,156 @@ type AssetFile struct {
 	Sha256 string `yaml:"sha256" json:"sha256"`
 }
 
-// Tag describes a public user-visible tag with an optional palette color, sort weight, and hidden search aliases.
+// LocalizedText maps lowercase ISO 639-1 language codes (e.g. "en", "ru") to localized display strings.
+type LocalizedText map[string]string
+
+// Clone returns a shallow copy of m.
+func (m LocalizedText) Clone() LocalizedText {
+	if m == nil {
+		return nil
+	}
+	return maps.Clone(m)
+}
+
+// Equal reports whether m and other contain identical language-to-text pairs.
+func (m LocalizedText) Equal(other LocalizedText) bool {
+	return maps.Equal(m, other)
+}
+
+// Primary returns the canonical representative string ("en" first, otherwise the lexicographically smallest non-empty language key).
+func (m LocalizedText) Primary() string {
+	if len(m) == 0 {
+		return ""
+	}
+	if v := m["en"]; v != "" {
+		return v
+	}
+	keys := make([]string, 0, len(m))
+	for k, v := range m {
+		if v != "" {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	if len(keys) == 0 {
+		return ""
+	}
+	return m[keys[0]]
+}
+
+// Values returns all non-empty localized values sorted deterministically by language key.
+func (m LocalizedText) Values() []string {
+	if len(m) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k, v := range m {
+		if v != "" {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, m[k])
+	}
+	return out
+}
+
+// ValidLangCode reports whether code is a 2-letter lowercase ASCII ISO 639-1 language code.
+func ValidLangCode(code string) bool {
+	if len(code) != countryCodeLen {
+		return false
+	}
+	return (code[0] >= 'a' && code[0] <= 'z') && (code[1] >= 'a' && code[1] <= 'z')
+}
+
+// NormalizeLocalizedText trims keys/values, lowercases language codes, and drops empty values.
+func NormalizeLocalizedText(in LocalizedText) LocalizedText {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(LocalizedText, len(in))
+	for k, v := range in {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		nv := strings.TrimSpace(v)
+		if nk == "" || nv == "" {
+			continue
+		}
+		out[nk] = nv
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ValidateLocalizedText checks that m has at least one non-empty entry and only valid language keys.
+func ValidateLocalizedText(m LocalizedText, owner string) error {
+	if len(m) == 0 {
+		return fmt.Errorf("storeindex: %s name is required", owner)
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if !ValidLangCode(k) {
+			return fmt.Errorf("storeindex: invalid language code %q for %s", k, owner)
+		}
+		v := m[k]
+		if strings.TrimSpace(v) == "" || strings.TrimSpace(v) != v {
+			return fmt.Errorf("storeindex: %s name[%q] must be non-empty without surrounding whitespace", owner, k)
+		}
+	}
+	return nil
+}
+
+// Category describes a catalog category keyed by slug id with localized names and searchable aliases.
+type Category struct {
+	Id      string        `yaml:"id" json:"id"`
+	Name    LocalizedText `yaml:"name" json:"name"`
+	Aliases []string      `yaml:"aliases,omitempty" json:"aliases,omitempty"`
+}
+
+// Tag describes a visible badge tag with localized names, optional palette color, sort weight, and search aliases.
 type Tag struct {
-	Id      string   `yaml:"id" json:"id"`
-	Name    string   `yaml:"name" json:"name"`
-	Color   TagColor `yaml:"color,omitempty" json:"color,omitempty"`
-	Weight  int      `yaml:"weight,omitempty" json:"weight,omitempty"`
-	Aliases []string `yaml:"aliases,omitempty" json:"aliases,omitempty"`
+	Id      string        `yaml:"id" json:"id"`
+	Name    LocalizedText `yaml:"name" json:"name"`
+	Aliases []string      `yaml:"aliases,omitempty" json:"aliases,omitempty"`
+	Color   TagColor      `yaml:"color,omitempty" json:"color,omitempty"`
+	Weight  int           `yaml:"weight,omitempty" json:"weight,omitempty"`
 }
 
-// App describes one bundle identifier, its public tags, private aliases, and available versions.
-type App struct {
-	BundleId   string    `yaml:"bundleId" json:"bundleId"`
-	AppId      uint64    `yaml:"appId,omitempty" json:"appId,omitempty"`
-	Name       string    `yaml:"name" json:"name"`
-	ArtistName string    `yaml:"artistName,omitempty" json:"artistName,omitempty"`
-	ArtistId   uint64    `yaml:"artistId,omitempty" json:"artistId,omitempty"`
-	Icon       string    `yaml:"icon,omitempty" json:"icon,omitempty"`
-	Tags       []string  `yaml:"tags,omitempty" json:"tags,omitempty"`
-	Aliases    []string  `yaml:"aliases,omitempty" json:"aliases,omitempty"`
-	Versions   []Version `yaml:"versions" json:"versions"`
+// Product groups one logical app (e.g. a bank) across its original and mimicry bundle identifiers.
+type Product struct {
+	Id         string   `yaml:"id" json:"id"`
+	Name       string   `yaml:"name" json:"name"`
+	Aliases    []string `yaml:"aliases,omitempty" json:"aliases,omitempty"`
+	Icon       string   `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Country    string   `yaml:"country,omitempty" json:"country,omitempty"`
+	Categories []string `yaml:"categories,omitempty" json:"categories,omitempty"`
+	Tags       []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 }
 
-// Version describes one Apple-signed IPA build of an App.
+// Bundle describes one bundle identifier, optional product link, metadata, and available versions.
+type Bundle struct {
+	Id            string    `yaml:"id" json:"id"`
+	ProductId     string    `yaml:"productId,omitempty" json:"productId,omitempty"`
+	AppStoreId    uint64    `yaml:"appStoreId,omitempty" json:"appStoreId,omitempty"`
+	Name          string    `yaml:"name" json:"name"`
+	Aliases       []string  `yaml:"aliases,omitempty" json:"aliases,omitempty"`
+	DeveloperName string    `yaml:"developerName,omitempty" json:"developerName,omitempty"`
+	DeveloperId   uint64    `yaml:"developerId,omitempty" json:"developerId,omitempty"`
+	Icon          string    `yaml:"icon,omitempty" json:"icon,omitempty"`
+	Country       string    `yaml:"country,omitempty" json:"country,omitempty"`
+	Categories    []string  `yaml:"categories,omitempty" json:"categories,omitempty"`
+	Tags          []string  `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Versions      []Version `yaml:"versions" json:"versions"`
+}
+
+// Version describes one Apple-signed IPA build of a Bundle.
 type Version struct {
 	Version    string    `yaml:"version" json:"version"`
 	Build      string    `yaml:"build" json:"build"`
@@ -134,7 +282,7 @@ type Version struct {
 	File       AssetFile `yaml:"file" json:"file"`
 }
 
-// VersionRef identifies an app version in release notes.
+// VersionRef identifies a bundle version in release notes.
 type VersionRef struct {
 	BundleId string `json:"bundleId"`
 	Version  string `json:"version"`
@@ -143,10 +291,34 @@ type VersionRef struct {
 
 // ReleaseDiff summarizes changes included in a draft or published release.
 type ReleaseDiff struct {
-	Added       []VersionRef `json:"added,omitempty"`
-	Removed     []VersionRef `json:"removed,omitempty"`
-	TagsUpdated []string     `json:"tagsUpdated,omitempty"`
-	AppsUpdated []string     `json:"appsUpdated,omitempty"`
+	Added             []VersionRef `json:"added,omitempty"`
+	Removed           []VersionRef `json:"removed,omitempty"`
+	CategoriesAdded   []string     `json:"categoriesAdded,omitempty"`
+	CategoriesUpdated []string     `json:"categoriesUpdated,omitempty"`
+	CategoriesRemoved []string     `json:"categoriesRemoved,omitempty"`
+	TagsAdded         []string     `json:"tagsAdded,omitempty"`
+	TagsUpdated       []string     `json:"tagsUpdated,omitempty"`
+	TagsRemoved       []string     `json:"tagsRemoved,omitempty"`
+	ProductsAdded     []string     `json:"productsAdded,omitempty"`
+	ProductsUpdated   []string     `json:"productsUpdated,omitempty"`
+	ProductsRemoved   []string     `json:"productsRemoved,omitempty"`
+	BundlesUpdated    []string     `json:"bundlesUpdated,omitempty"`
+}
+
+// IsEmpty reports whether the diff records any bundle, product, category, or tag changes.
+func (d ReleaseDiff) IsEmpty() bool {
+	return len(d.Added) == 0 &&
+		len(d.Removed) == 0 &&
+		len(d.CategoriesAdded) == 0 &&
+		len(d.CategoriesUpdated) == 0 &&
+		len(d.CategoriesRemoved) == 0 &&
+		len(d.TagsAdded) == 0 &&
+		len(d.TagsUpdated) == 0 &&
+		len(d.TagsRemoved) == 0 &&
+		len(d.ProductsAdded) == 0 &&
+		len(d.ProductsUpdated) == 0 &&
+		len(d.ProductsRemoved) == 0 &&
+		len(d.BundlesUpdated) == 0
 }
 
 // DuplicateError reports that a candidate IPA duplicates an existing store version.
@@ -161,27 +333,42 @@ func ValidCdHash(s string) bool {
 	return isLowerHex(s, cdHashHexLen)
 }
 
-// Clone returns a deep copy of idx so callers can mutate apps, versions, and tags safely.
+// Clone returns a deep copy of idx so callers can mutate bundles, products, categories, versions, and tags safely.
 func (idx Index) Clone() Index {
 	out := idx
-	if idx.Icons != nil {
-		icons := *idx.Icons
-		out.Icons = &icons
+	if idx.Categories != nil {
+		out.Categories = make([]Category, len(idx.Categories))
+		for i, cat := range idx.Categories {
+			cat.Name = cat.Name.Clone()
+			cat.Aliases = slices.Clone(cat.Aliases)
+			out.Categories[i] = cat
+		}
 	}
 	if idx.Tags != nil {
 		out.Tags = make([]Tag, len(idx.Tags))
 		for i, tag := range idx.Tags {
+			tag.Name = tag.Name.Clone()
 			tag.Aliases = slices.Clone(tag.Aliases)
 			out.Tags[i] = tag
 		}
 	}
-	if idx.Apps != nil {
-		out.Apps = make([]App, len(idx.Apps))
-		for i, a := range idx.Apps {
-			a.Tags = slices.Clone(a.Tags)
-			a.Aliases = slices.Clone(a.Aliases)
-			a.Versions = slices.Clone(a.Versions)
-			out.Apps[i] = a
+	if idx.Products != nil {
+		out.Products = make([]Product, len(idx.Products))
+		for i, prod := range idx.Products {
+			prod.Aliases = slices.Clone(prod.Aliases)
+			prod.Categories = slices.Clone(prod.Categories)
+			prod.Tags = slices.Clone(prod.Tags)
+			out.Products[i] = prod
+		}
+	}
+	if idx.Bundles != nil {
+		out.Bundles = make([]Bundle, len(idx.Bundles))
+		for i, b := range idx.Bundles {
+			b.Aliases = slices.Clone(b.Aliases)
+			b.Categories = slices.Clone(b.Categories)
+			b.Tags = slices.Clone(b.Tags)
+			b.Versions = slices.Clone(b.Versions)
+			out.Bundles[i] = b
 		}
 	}
 	return out

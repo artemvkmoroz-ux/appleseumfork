@@ -52,7 +52,7 @@ func TestIdmsStateRoundTripAndFreshHeaders(t *testing.T) {
 
 func TestIdmsPublicProvisioning(t *testing.T) {
 	d := testfixture.Load(t)
-	started, err := BeginIdms(d.Uuid, d.Idms.Spim, time.Unix(d.Time, 0))
+	started, err := beginIdmsDeterministic(d.Uuid, d.Idms.Spim, time.Unix(d.Time, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +82,44 @@ func TestIdmsPublicProvisioning(t *testing.T) {
 	}
 	if _, err := started.Finish(d.Idms.Ptm, d.Idms.TrustKey); err == nil {
 		t.Fatal("second End accepted")
+	}
+}
+
+func TestIdmsRandomizedProvisioning(t *testing.T) {
+	d := testfixture.Load(t)
+	at := time.Unix(d.Time, 0)
+	first, err := BeginIdms(d.Uuid, d.Idms.Spim, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Abort()
+	second, err := BeginIdms(d.Uuid, d.Idms.Spim, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Abort()
+
+	firstCpim := first.ClientData()
+	secondCpim := second.ClientData()
+	if len(firstCpim) != 276 || binary.BigEndian.Uint32(firstCpim) != 5 || binary.BigEndian.Uint32(firstCpim[20:]) != 160 || binary.BigEndian.Uint32(firstCpim[216:]) != 52 {
+		t.Fatalf("unexpected IdMS CPIM framing: len=%d", len(firstCpim))
+	}
+	if bytes.Equal(firstCpim, secondCpim) || bytes.Equal(firstCpim[4:20], secondCpim[4:20]) || bytes.Equal(firstCpim, d.Idms.Cpim) {
+		t.Fatal("BeginIdms did not randomize CPIM")
+	}
+	firstCpim[0] ^= 255
+	if bytes.Equal(firstCpim, first.ClientData()) {
+		t.Fatal("mutable CPIM alias")
+	}
+
+	ptm := synthesizeProvisioningPtm(t, first.session, d.Idms.Ptm, d.Idms.TrustKey)
+	ended, err := first.Finish(ptm, d.Idms.TrustKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid, otp, err := ended.Headers(at)
+	if err != nil || len(mid) != 60 || len(otp) != 28 {
+		t.Fatal("randomized IdMS headers failed", err)
 	}
 }
 

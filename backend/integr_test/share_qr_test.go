@@ -110,8 +110,23 @@ func TestShareQrLocalAndValidation(t *testing.T) {
 			t.Fatal("traced QR SVG matched untraced QR SVG")
 		}
 
+		status, _, ruSvg := getQr("/api/shares/" + share.Id + "/qr?trace_id=abc1234&lang=ru")
+		if status != http.StatusOK || !bytes.HasPrefix(ruSvg, []byte("<svg ")) {
+			t.Fatalf("ru QR status=%d body=%s", status, ruSvg)
+		}
+		status, _, enSvg := getQr("/api/shares/" + share.Id + "/qr?trace_id=abc1234&lang=en")
+		if status != http.StatusOK || !bytes.HasPrefix(enSvg, []byte("<svg ")) {
+			t.Fatalf("en QR status=%d body=%s", status, enSvg)
+		}
+		if bytes.Equal(ruSvg, enSvg) || bytes.Equal(ruSvg, tracedSvg) {
+			t.Fatal("localized QR SVGs did not vary by lang")
+		}
+
 		if badStatus, _, _ := getQr("/api/shares/" + share.Id + "/qr?trace_id=invalid!"); badStatus != http.StatusBadRequest {
 			t.Fatalf("invalid trace_id status=%d, want 400", badStatus)
+		}
+		if badLangStatus, _, _ := getQr("/api/shares/" + share.Id + "/qr?lang=fr"); badLangStatus != http.StatusBadRequest {
+			t.Fatalf("invalid lang status=%d, want 400", badLangStatus)
 		}
 		if missingStatus, _, _ := getQr("/api/shares/01900000-0000-7000-8000-000000000000/qr"); missingStatus != http.StatusNotFound {
 			t.Fatalf("unknown share status=%d, want 404", missingStatus)

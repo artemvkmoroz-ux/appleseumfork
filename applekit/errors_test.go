@@ -24,6 +24,7 @@ func TestClassifyLoginError(t *testing.T) {
 		{"storage before network", &LoginError{Stage: "device_storage", Reason: "network"}, LoginStorageFailed},
 		{"verification diagnostic", &LoginError{Reason: "verification_code_rejected"}, LoginVerificationCodeRejected},
 		{"device challenge", &LoginError{Reason: "device_verification_required"}, LoginDeviceVerificationRequired},
+		{"device provisioning", &LoginError{Stage: "idms_provisioning", Reason: "device_provisioning_rejected", Status: 433, Failure: "-29002"}, LoginDeviceVerificationRequired},
 		{"dns", &LoginError{Reason: "dns"}, LoginUnavailable},
 		{"network", &LoginError{Reason: "network"}, LoginUnavailable},
 		{"timeout", &LoginError{Reason: "timeout"}, LoginUnavailable},

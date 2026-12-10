@@ -3,6 +3,7 @@ package api
 import (
 	"archive/zip"
 	"cmp"
+	"context"
 	"io"
 	"mime"
 	"net/http"
@@ -12,8 +13,10 @@ import (
 	"github.com/hyperion-cs/appleseum/applekit/ipa"
 
 	"appleseum/backend/internal/artwork"
+	"appleseum/backend/internal/db"
 	"appleseum/backend/internal/fault"
 	"appleseum/backend/internal/library"
+	"appleseum/backend/internal/storeclient"
 	"appleseum/backend/internal/wire"
 )
 
@@ -47,11 +50,79 @@ func (a *Server) libraryPage(r *http.Request, v visit) (wire.LibraryPage, error)
 	if err != nil {
 		return wire.LibraryPage{}, err
 	}
-	page, err := a.db.Library(r.Context(), v.actor.Scope(), query)
+	a.ensureStoreProjections(r.Context())
+	scope := v.actor.Scope()
+	canRetryAppStore := v.actor.SignedIn && !v.actor.Service
+	page, err := a.db.Library(r.Context(), scope, query)
 	for i := range page.Items {
-		page.Items[i].Icon = library.IconUrl(page.Items[i].Icon)
+		item := &page.Items[i]
+		item.Tags = []wire.StoreTag{}
+		item.Icon = library.IconUrl(item.Icon)
+		item.CanRetry = library.CanRetry(db.LibraryEntry{
+			Status: item.Status,
+			Source: item.Source,
+			Owner:  scope.Owner,
+		}, scope, item.CanManage, canRetryAppStore)
+		if item.ProductId != "" {
+			item.Icon = ""
+		}
+		if meta, ok := a.resolveStoreBundle(r.Context(), item.Source, item.SourceStore, item.Bundle); ok {
+			item.Tags = meta.Tags
+			applyStoreProductIdentity(&item.ProductId, &item.Name, &item.Icon, item.Icon, meta)
+		}
 	}
 	return page, err
+}
+
+func (a *Server) ensureStoreProjections(ctx context.Context) {
+	if a.store != nil {
+		a.store.EnsureProjections(ctx)
+	}
+}
+
+func (a *Server) resolveStoreBundle(ctx context.Context, source wire.PackageSource, sourceStore, bundle string) (storeclient.BundleMetadata, bool) {
+	if a.store == nil || source != wire.PackageSourceStore || bundle == "" {
+		return storeclient.BundleMetadata{}, false
+	}
+	return a.store.ResolveBundle(ctx, sourceStore, bundle)
+}
+
+func applyStoreProductIdentity(productId, name, icon *string, currentIcon string, meta storeclient.BundleMetadata) {
+	if meta.ProductId != "" {
+		*productId = meta.ProductId
+		*name = meta.ProductName
+		*icon = meta.ProductIcon
+	} else if currentIcon == "" && meta.BundleIcon != "" {
+		*icon = meta.BundleIcon
+	}
+}
+
+func (a *Server) enrichPackageDetails(ctx context.Context, details *wire.PackageDetails) {
+	details.Categories = []wire.StoreCategory{}
+	details.Tags = []wire.StoreTag{}
+	details.BundleTags = nil
+	if meta, ok := a.resolveStoreBundle(ctx, details.Source, details.SourceStore, details.Bundle); ok {
+		details.Country = meta.Country
+		details.Categories = meta.Categories
+		details.Tags = meta.Tags
+		if len(meta.BundleTags) > 0 {
+			details.BundleTags = meta.BundleTags
+		}
+		if meta.ProductId != "" {
+			details.ProductId = meta.ProductId
+			details.ProductName = meta.ProductName
+			details.ProductIcon = meta.ProductIcon
+		}
+	}
+	for i := range details.Versions {
+		v := &details.Versions[i]
+		v.Icon = library.IconUrl(v.Icon)
+		if v.Icon == "" {
+			if meta, ok := a.resolveStoreBundle(ctx, v.Source, v.SourceStore, v.Bundle); ok && meta.BundleIcon != "" {
+				v.Icon = meta.BundleIcon
+			}
+		}
+	}
 }
 
 func (a *Server) packageDetails(r *http.Request, v visit) (wire.PackageDetails, error) {
@@ -59,12 +130,18 @@ func (a *Server) packageDetails(r *http.Request, v visit) (wire.PackageDetails, 
 	if !wire.Uuid(id) {
 		return wire.PackageDetails{}, fault.NotFound
 	}
+	a.ensureStoreProjections(r.Context())
 	mine := r.URL.Query().Get("mine") == "true"
 	auth, err := v.space.DrmDetailsAuth(r.Context())
 	if err != nil {
 		return wire.PackageDetails{}, err
 	}
-	return a.library.Details(r.Context(), v.actor.Scope(), mine, id, auth)
+	details, err := a.library.Details(r.Context(), v.actor.Scope(), mine, id, auth)
+	if err != nil {
+		return wire.PackageDetails{}, err
+	}
+	a.enrichPackageDetails(r.Context(), &details)
+	return details, nil
 }
 
 func (a *Server) unbindPackage(r *http.Request, v visit) (wire.PackageDetails, error) {
@@ -72,21 +149,53 @@ func (a *Server) unbindPackage(r *http.Request, v visit) (wire.PackageDetails, e
 	if !wire.Uuid(id) {
 		return wire.PackageDetails{}, fault.NotFound
 	}
+	if a.store != nil {
+		a.store.EnsureProjections(r.Context())
+	}
 	mine := r.URL.Query().Get("mine") == "true"
 	auth, err := v.space.DrmDetailsAuth(r.Context())
 	if err != nil {
 		return wire.PackageDetails{}, err
 	}
-	return a.library.Unbind(r.Context(), v.actor.Scope(), mine, id, auth)
+	details, err := a.library.Unbind(r.Context(), v.actor.Scope(), mine, id, auth)
+	if err != nil {
+		return wire.PackageDetails{}, err
+	}
+	a.enrichPackageDetails(r.Context(), &details)
+	return details, nil
 }
 
 func (a *Server) libraryVersions(r *http.Request, v visit, input wire.LibraryVersionsRequest) (wire.LibraryVersionsResult, error) {
+	a.ensureStoreProjections(r.Context())
 	groups, err := a.db.LibraryVersionGroups(r.Context(), v.actor.Scope(), input.Mine, input.Ids)
 	if err != nil {
 		return wire.LibraryVersionsResult{}, err
 	}
 	for i := range groups {
-		groups[i].Icon = library.IconUrl(groups[i].Icon)
+		g := &groups[i]
+		g.Icon = library.IconUrl(g.Icon)
+		if g.ProductId != "" {
+			g.Icon = ""
+		}
+		productResolved := false
+		for j := range g.Versions {
+			ver := &g.Versions[j]
+			ver.Icon = library.IconUrl(ver.Icon)
+			if meta, ok := a.resolveStoreBundle(r.Context(), ver.Source, ver.SourceStore, ver.Bundle); ok {
+				if ver.Icon == "" && meta.BundleIcon != "" {
+					ver.Icon = meta.BundleIcon
+				}
+				if !productResolved && meta.ProductId != "" {
+					productResolved = true
+					g.ProductId = meta.ProductId
+					g.Name = meta.ProductName
+					g.Icon = meta.ProductIcon
+				}
+			}
+		}
+		if g.ProductId == "" && g.Icon == "" && len(g.Versions) > 0 {
+			g.Icon = g.Versions[0].Icon
+		}
 	}
 	return wire.LibraryVersionsResult{Groups: groups}, nil
 }
@@ -109,6 +218,9 @@ func (a *Server) catalogSelection(r *http.Request, v visit, input wire.Selection
 func (a *Server) librarySelection(r *http.Request, v visit, input wire.Selection) (wire.LibrarySelectionResult, error) {
 	if err := input.For(wire.LibraryTable); err != nil {
 		return wire.LibrarySelectionResult{}, err
+	}
+	if a.store != nil {
+		a.store.EnsureProjections(r.Context())
 	}
 	scope := v.actor.Scope()
 	canRetryAppStore := v.actor.SignedIn && !v.actor.Service
@@ -147,6 +259,9 @@ func (a *Server) queueDownloads(r *http.Request, v visit, input wire.DownloadReq
 }
 
 func (a *Server) retryDownloads(r *http.Request, v visit, input wire.Selection) (none, error) {
+	if a.store != nil {
+		a.store.EnsureProjections(r.Context())
+	}
 	canRetryAppStore := v.actor.SignedIn && !v.actor.Service
 	sessionKeyReady := !a.cfg.Public || v.space.Unlocked()
 	appCount, storeCount, err := a.library.Retry(r.Context(), v.actor.Scope(), v.space.Id, canRetryAppStore, sessionKeyReady, input)
@@ -175,6 +290,9 @@ func (a *Server) deleteFiles(r *http.Request, v visit, input wire.LibraryDeleteR
 	if err := sel.For(wire.LibraryTable); err != nil {
 		return none{}, err
 	}
+	if a.store != nil {
+		a.store.EnsureProjections(r.Context())
+	}
 	return none{}, a.library.Delete(r.Context(), v.actor.Scope(), v.actor.ShareScope(), sel, input.StopShares)
 }
 
@@ -188,6 +306,9 @@ func (a *Server) resolveDrmTarget(r *http.Request, v visit, targetDsid string) f
 }
 
 func (a *Server) prepareExport(r *http.Request, v visit, input wire.ExportRequest) (wire.FileExport, error) {
+	if a.store != nil {
+		a.store.EnsureProjections(r.Context())
+	}
 	id, err := a.library.Prepare(r.Context(), &v.space.Exports, v.actor.Scope(), input, a.resolveDrmTarget(r, v, input.TargetDsid))
 	return wire.FileExport{Url: "/api/library/exports/" + id}, err
 }

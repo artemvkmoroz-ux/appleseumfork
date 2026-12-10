@@ -5,11 +5,15 @@ import (
 	"database/sql"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"appleseum/backend/internal/paging"
+	"appleseum/backend/internal/searchnorm"
 	"appleseum/backend/internal/wire"
 )
 
@@ -78,12 +82,30 @@ func TestSearchMatchesLiteralSubstrings(t *testing.T) {
 		queries = append(queries, string(runes[start:min(len(runes), start+1+random.IntN(7))]))
 	}
 	for _, query := range queries {
-		if utf8.RuneCountInString(query) == 2 {
+		q := searchnorm.PrepareQuery(query)
+		if utf8.RuneCountInString(q.Norm) == 2 {
 			continue
 		}
-		want := queryStrings(t, s.conn, "SELECT id FROM catalog WHERE instr(fold(name),fold(?))>0 ORDER BY id", query)
-		if utf8.RuneCountInString(query) < 2 {
+		var want []string
+		if utf8.RuneCountInString(q.Norm) < 2 {
 			want = []string{}
+		} else if len(q.Words) > 1 && !slices.ContainsFunc(q.Words, func(w string) bool { return utf8.RuneCountInString(w) < 3 }) {
+			conds := make([]string, len(q.Words))
+			args := make([]any, 0, len(q.Words)+1)
+			for i, w := range q.Words {
+				conds[i] = "instr(fold(name),?)>0"
+				args = append(args, w)
+			}
+			sqlQuery := "SELECT id FROM catalog WHERE (" + strings.Join(conds, " AND ") + ")"
+			if utf8.RuneCountInString(q.Compact) >= 3 {
+				sqlQuery += " OR instr(fold_compact(name),?)>0"
+				args = append(args, q.Compact)
+			}
+			want = queryStrings(t, s.conn, sqlQuery+" ORDER BY id", args...)
+		} else if utf8.RuneCountInString(q.Compact) >= 3 {
+			want = queryStrings(t, s.conn, "SELECT id FROM catalog WHERE instr(fold(name),?)>0 OR instr(fold_compact(name),?)>0 ORDER BY id", q.Norm, q.Compact)
+		} else {
+			want = queryStrings(t, s.conn, "SELECT id FROM catalog WHERE instr(fold(name),?)>0 ORDER BY id", q.Norm)
 		}
 		if got := searchResults(t, s.conn, catalogSearch, query); !slices.Equal(got, want) {
 			t.Fatalf("query %q: indexed %v; literal %v", query, got, want)
@@ -174,8 +196,8 @@ func TestTwoCharWordPrefixSearch(t *testing.T) {
 		{"VK", []string{"client", "vk", "vkon"}},
 		{"wb", []string{"wb"}},
 		{"сб", []string{"sber"}},
-		{"ёж", []string{"yo"}},
-		{"еж", []string{"ye"}},
+		{"ёж", []string{"ye", "yo"}},
+		{"еж", []string{"ye", "yo"}},
 		{"1с", []string{"num"}},
 		{"cd", []string{}},
 		{"a ", []string{}},
@@ -185,6 +207,93 @@ func TestTwoCharWordPrefixSearch(t *testing.T) {
 		if got := searchResults(t, s.conn, catalogSearch, item.query); !slices.Equal(got, item.want) {
 			t.Fatalf("2-char query %q: got %v, want %v", item.query, got, item.want)
 		}
+	}
+}
+
+func TestSmartNormalizationSearchAndMigration(t *testing.T) {
+	s := testStore(t)
+	if _, err := s.conn.Exec(`INSERT INTO accounts(id) VALUES('fixture');
+ INSERT INTO catalog(id,account_id,app_id,name,delisted) VALUES
+ ('tbank','fixture',1,'Т-Банк',0),
+ ('sber','fixture',2,'СберБанк Онлайн',0),
+ ('ymaps','fixture',3,'Яндекс Карты и Навигатор',0),
+ ('cafe','fixture',4,'e\u0301 café',0)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		query string
+		want  []string
+	}{
+		{"т-банк", []string{"tbank"}},
+		{"т банк", []string{"tbank"}},
+		{"T-Банк", []string{"tbank"}},
+		{"тбанк", []string{"tbank"}},
+		{"сбер банк", []string{"sber"}},
+		{"онлаин сбер", []string{"sber"}},
+		{"яндекс навигатор", []string{"ymaps"}},
+		{"cafe", []string{"cafe"}},
+	} {
+		if got := searchResults(t, s.conn, catalogSearch, item.query); !slices.Equal(got, item.want) {
+			t.Fatalf("smart query %q: got %v, want %v", item.query, got, item.want)
+		}
+	}
+
+	// Verify upgrading a v2 database populates search_documents.compact and FTS5 indexes.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "packages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := sql.Open("sqlite", filepath.Join(dir, "metadata.db")+connectionPragmas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2 := New(conn, dir)
+	if err := v2.migrate(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	// Reset back to a v2 schema with pre-existing rows before applying 003.sql.
+	conn.Close()
+
+	dir2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir2, "packages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	conn2, err := sql.Open("sqlite", filepath.Join(dir2, "metadata.db")+connectionPragmas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn2.Close()
+	for _, next := range []int{1, 2} {
+		raw, readErr := migrations.ReadFile(fmt.Sprintf("migrations/%03d.sql", next))
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if _, execErr := conn2.Exec(string(raw)); execErr != nil {
+			t.Fatal(execErr)
+		}
+	}
+	if _, err := conn2.Exec(`PRAGMA user_version=2;
+ INSERT INTO accounts(id) VALUES('u1');
+ INSERT INTO catalog(id,account_id,app_id,name,delisted) VALUES('c1','u1',1,'Т-Банк',0);
+ INSERT INTO packages(id,account_id,app_id,name,created_at,size) VALUES('p1','u1',1,'СберБанк','',10);
+ INSERT INTO shares(id,owner_id,owner_name,created_at) VALUES('s1','u1','Ёжик','')`); err != nil {
+		t.Fatal(err)
+	}
+	conn2.Close()
+
+	upgraded, err := Open(dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	if got := searchResults(t, upgraded.conn, catalogSearch, "тбанк"); !slices.Equal(got, []string{"c1"}) {
+		t.Fatalf("v2->v3 catalog search: got %v", got)
+	}
+	if got := searchResults(t, upgraded.conn, packageSearch, "сбер банк"); !slices.Equal(got, []string{"p1"}) {
+		t.Fatalf("v2->v3 package search: got %v", got)
+	}
+	if got := searchResults(t, upgraded.conn, shareSearch, "ежик"); !slices.Equal(got, []string{"s1"}) {
+		t.Fatalf("v2->v3 share search: got %v", got)
 	}
 }
 

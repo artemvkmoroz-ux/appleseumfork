@@ -73,7 +73,7 @@ func compressIdms(p *digestParameters, state *[8]uint32, block *[64]byte) {
 	}
 }
 
-// AMD only hashes one counter block, so the incoming state is always the initial vector.
+// AMD hashes both counter blocks and stream prefix blocks.
 func compressAmd(p *digestParameters, state *[8]uint32, block *[64]byte) {
 	var schedule [64]uint32
 	for i := range schedule {

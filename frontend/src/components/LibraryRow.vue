@@ -5,6 +5,7 @@ import { bytes, bitrate, date, formatVersion, purchaseDate } from '../i18n/forma
 import { t, errorText } from '../i18n/index.ts'
 import AppCell from './AppCell.vue'
 import Icon from './Icon.vue'
+import StoreTagList from './StoreTagList.vue'
 import TableRow from './TableRow.vue'
 
 const props = defineProps<{
@@ -18,14 +19,17 @@ const props = defineProps<{
 defineEmits<{ toggle: []; cancel: []; retry: []; activate: [] }>()
 const version = computed(() => formatVersion(props.row.version, props.row.minimumOs, ''))
 const moreVersions = computed(() =>
-  (props.row.versionCount ?? 1) > 1 ? t.value.moreVersions((props.row.versionCount ?? 1) - 1) : '',
+  (props.row.versionCount ?? 1) > 1 ? t.value.andMore((props.row.versionCount ?? 1) - 1) : '',
 )
-const releaseDay = computed(() =>
-  props.row.releasedAt ? t.value.releasedOn(purchaseDate(props.row.releasedAt)) : '',
-)
+const releaseDate = computed(() => (props.row.releasedAt ? purchaseDate(props.row.releasedAt) : ''))
 const size = computed(() => bytes(props.row.status === 'done' ? props.row.size : props.row.total))
-const mobileVersionLine = computed(() =>
-  [version.value, releaseDay.value, moreVersions.value].filter(Boolean).join(' '),
+const bundleHint = computed(() =>
+  props.row.status !== 'done' &&
+  props.row.productId &&
+  props.row.bundleName &&
+  props.row.bundleName !== props.row.name
+    ? props.row.bundleName
+    : '',
 )
 const progress = computed(() =>
   props.row.total > 0
@@ -44,6 +48,11 @@ const status = computed(() => {
   }
   return labels[props.row.status] ?? props.row.status
 })
+const errorDetail = computed(() => {
+  if (!props.row.error) return ''
+  if (props.row.status === 'failed' && props.row.error === 'download_failed') return ''
+  return errorText(props.row.error)
+})
 </script>
 
 <template>
@@ -58,7 +67,17 @@ const status = computed(() => {
     @activate="$emit('activate')"
   >
     <AppCell :app="row">
-      <span v-if="mobileVersionLine" class="mobile-only app-meta">{{ mobileVersionLine }}</span>
+      <span v-if="bundleHint" class="app-meta">{{ bundleHint }}</span>
+      <StoreTagList v-if="(row.tags?.length ?? 0) > 0" :tags="row.tags" class="row-tag-list" />
+      <div v-if="version || releaseDate || moreVersions" class="library-mobile-details">
+        <div class="version-stack">
+          <div class="version-main">
+            <span class="version-primary">{{ releaseDate || version || t.noValue }}</span>
+            <span v-if="moreVersions" class="version-more">{{ moreVersions }}</span>
+          </div>
+          <div v-if="releaseDate && version" class="version-sub">{{ version }}</div>
+        </div>
+      </div>
     </AppCell>
     <td class="job-status">
       <div class="transfer-status">
@@ -75,7 +94,7 @@ const status = computed(() => {
               {{ size }}
             </span>
           </div>
-          <small v-if="row.error">{{ errorText(row.error) }}</small>
+          <small v-if="errorDetail">{{ errorDetail }}</small>
           <span v-if="row.status === 'downloading'" class="transfer-meta">
             {{ bytes(row.received) }}
             <template v-if="row.total > 0">/ {{ bytes(row.total) }}</template>
@@ -109,27 +128,26 @@ const status = computed(() => {
         </button>
         <button
           v-else-if="canRetry && row.status === 'failed'"
-          class="retry-download"
+          type="button"
+          class="icon-button retry-download"
           :disabled="busy"
           :aria-label="t.retryDownload + ' — ' + row.name"
           :title="t.retryDownload"
           :aria-busy="retrying"
           @click.stop="$emit('retry')"
         >
-          <span class="cancel-download-face">
-            <span v-if="retrying" class="spinner"></span>
-            <Icon v-else name="refresh" :size="16" />
-          </span>
+          <span v-if="retrying" class="spinner"></span>
+          <Icon v-else name="refresh" :size="18" />
         </button>
       </div>
     </td>
     <td class="detail-cell version-cell">
       <div class="version-stack">
         <div class="version-main">
-          {{ version || t.noValue }}{{ moreVersions ? ' ' : '' }}
+          <span class="version-primary">{{ releaseDate || version || t.noValue }}</span>
           <span v-if="moreVersions" class="version-more">{{ moreVersions }}</span>
         </div>
-        <div v-if="releaseDay" class="version-sub">{{ releaseDay }}</div>
+        <div v-if="releaseDate && version" class="version-sub">{{ version }}</div>
       </div>
     </td>
     <td class="detail-cell size-cell">{{ size }}</td>
@@ -137,30 +155,57 @@ const status = computed(() => {
   </TableRow>
 </template>
 
-<style>
+<style scoped>
+.row-tag-list {
+  margin-top: var(--s1);
+}
 .version-stack {
   display: grid;
   gap: 2px;
 }
 .version-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s1);
   overflow-wrap: anywhere;
+}
+.version-primary {
+  color: var(--text);
+  font-weight: var(--medium);
+  font-size: var(--xs);
+  font-variant-numeric: tabular-nums;
 }
 .version-more {
   color: var(--muted);
-  font-weight: var(--medium);
+  font-size: var(--xs);
+  font-weight: var(--normal);
 }
 .version-sub {
   font-size: var(--xs);
   color: var(--muted);
+}
+.library-mobile-details {
+  display: none;
 }
 .job-status small {
   display: block;
   margin-top: var(--s2);
 }
 @media (max-width: 600px) {
+  .library-mobile-details {
+    display: block;
+    margin-top: var(--s1);
+  }
+  .version-stack {
+    gap: 1px;
+  }
   .job-status {
     grid-column: 2 / -1;
     margin-left: var(--s10);
+  }
+  .transfer-copy {
+    flex: 1;
   }
 }
 .download-progress {
@@ -192,8 +237,11 @@ const status = computed(() => {
   gap: var(--s2);
 }
 .transfer-copy {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
+}
+.transfer-copy:has(.download-progress) {
+  flex: 1;
 }
 .transfer-line {
   display: flex;
@@ -212,8 +260,7 @@ const status = computed(() => {
   display: block;
   margin-top: var(--s1);
 }
-.cancel-download,
-.retry-download {
+.cancel-download {
   width: var(--control);
   min-height: var(--control);
   height: var(--control);
@@ -224,12 +271,10 @@ const status = computed(() => {
   background: transparent;
 }
 .retry-download {
-  color: var(--accent);
+  height: var(--control);
 }
 .cancel-download:not(:disabled):hover,
-.cancel-download:disabled,
-.retry-download:not(:disabled):hover,
-.retry-download:disabled {
+.cancel-download:disabled {
   background: transparent;
 }
 .cancel-download-face {
@@ -243,8 +288,7 @@ const status = computed(() => {
   border-radius: inherit;
   background: var(--soft);
 }
-.cancel-download:not(:disabled):hover .cancel-download-face,
-.retry-download:not(:disabled):hover .cancel-download-face {
+.cancel-download:not(:disabled):hover .cancel-download-face {
   background: var(--selected);
 }
 </style>

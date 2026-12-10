@@ -11,6 +11,7 @@ import (
 	"howett.net/plist"
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/applebackemu"
+	"github.com/hyperion-cs/appleseum/applekit/internal/httpx"
 )
 
 func testCpd() map[string]any {
@@ -44,7 +45,7 @@ func serviceFixture(t *testing.T, mode applebackemu.Mode, steps ...applebackemu.
 		}
 	})
 	device := authDevice(testCpd())
-	return Service{Http: fixture.Client(), Metadata: Metadata{device.ClientInfo, device.Language}}, fixture
+	return Service{Http: fixture.Client(), Metadata: Metadata{ClientInfo: device.ClientInfo, Language: device.Language}}, fixture
 }
 
 func testService(t *testing.T, steps ...applebackemu.Step) Service {
@@ -309,5 +310,19 @@ func TestAuthenticateWithClientComposesVerifiedExchange(t *testing.T) {
 	}
 	if token, err := data.PasswordEquivalentToken(); err != nil || token != "synthetic-pet-value=PET" {
 		t.Fatalf("verified PET lost: %v", err)
+	}
+}
+
+func TestServiceUsesContextPlatformUserAgent(t *testing.T) {
+	platform := httpx.Platform{Model: "Mac16,13", Version: "27.2", Build: "26B123"}
+	wantAgent := platform.UserAgent(httpx.AuthKit)
+	step := serviceStep(t, "probe@example.invalid", "init", nil, applebackemu.Response{StatusCode: 503})
+	step.Header.Set("User-Agent", wantAgent)
+	s := testService(t, step)
+	ctx := httpx.WithPlatform(context.Background(), platform)
+	_, err := s.Init(ctx, InitRequest{"probe@example.invalid", []byte{2}, testCpd()})
+	var httpErr *HttpError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != 503 {
+		t.Fatalf("unexpected Init error: %v", err)
 	}
 }

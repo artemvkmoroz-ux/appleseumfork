@@ -15,12 +15,15 @@ const (
 
 // Query selects one page of a list, sorted by one of the list's keys.
 type Query struct {
-	Sort     string
-	Desc     bool
-	Page     paging.Page
-	Search   string
-	Delisted bool
-	Mine     bool
+	Sort       string
+	Desc       bool
+	Page       paging.Page
+	Search     string
+	Delisted   bool
+	Mine       bool
+	Countries  []string
+	Categories []string
+	Tags       []string
 }
 
 type sortKey struct {

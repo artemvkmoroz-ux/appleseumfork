@@ -296,8 +296,15 @@ test('browser transfers appear before the server and keep their progress across 
     size: 1_000,
     createdAt: '2026-11-07T12:00:00Z',
     canManage: true,
+    canRetry: false,
+    source: 'import',
+    sourceStore: '',
+    bundle: '',
+    productId: '',
+    bundleName: 'existing.ipa',
+    tags: [],
     icon: '',
-  }
+  } as LibraryItem
   localTransfer.value = local
   assert.equal(list.rows.value.length, 1)
   requests[0]!.finish({ total: 0, items: [], next: false, previous: false })
@@ -362,7 +369,7 @@ test('shared library defaults to mine and saves changes for paging and select-al
   const selecting = list.selectAll()
   assert.deepEqual(JSON.parse(requests.at(-1)!.input!.body as string), {
     ids: [],
-    filter: { query: '', delisted: false, mine: false },
+    filter: { query: '', delisted: false, mine: false, countries: [], categories: [], tags: [] },
   })
   requests.at(-1)!.finish({ ids: ['foreign'], readyIds: ['foreign'], manageIds: [] })
   await selecting
@@ -546,10 +553,42 @@ test('library tracks readyIds, retryIds, and mixed selection state', async (t) =
   requests[0]!.finish({
     total: 4,
     items: [
-      { id: 'r1', appId: '1', name: 'Ready', cursor: '1', status: 'done', canManage: true },
-      { id: 'f1', appId: '2', name: 'Failed', cursor: '2', status: 'failed', canManage: true },
-      { id: 'f2', appId: '-1', name: 'BadImport', cursor: '3', status: 'failed', canManage: true },
-      { id: 'f3', appId: '3', name: 'Foreign', cursor: '4', status: 'failed', canManage: false },
+      {
+        id: 'r1',
+        appId: '1',
+        name: 'Ready',
+        cursor: '1',
+        status: 'done',
+        canManage: true,
+        canRetry: false,
+      },
+      {
+        id: 'f1',
+        appId: '2',
+        name: 'Failed',
+        cursor: '2',
+        status: 'failed',
+        canManage: true,
+        canRetry: true,
+      },
+      {
+        id: 'f2',
+        appId: '-1',
+        name: 'BadImport',
+        cursor: '3',
+        status: 'failed',
+        canManage: true,
+        canRetry: false,
+      },
+      {
+        id: 'f3',
+        appId: '3',
+        name: 'Foreign',
+        cursor: '4',
+        status: 'failed',
+        canManage: false,
+        canRetry: false,
+      },
     ],
     next: false,
     previous: false,
@@ -564,6 +603,34 @@ test('library tracks readyIds, retryIds, and mixed selection state', async (t) =
   list.setSelection(['r1'])
   assert.equal(list.hasNonReadySelected.value, false)
   assert.equal(list.canRetry.value, false)
+})
+
+test('library allows retrying failed store downloads without Apple ID sign-in', async (t) => {
+  const { list, requests } = library(t, {
+    account: null,
+    mode: { public: false, sharedLibrary: false, service: false },
+  } as Partial<State>)
+  const row = {
+    id: 's1',
+    appId: '',
+    name: 'Store App',
+    cursor: '1',
+    status: 'failed',
+    canManage: true,
+    canRetry: true,
+    source: 'store',
+  } as LibraryItem
+  requests[0]!.finish({
+    total: 1,
+    items: [row],
+    next: false,
+    previous: false,
+  })
+  await setImmediate()
+  assert.equal(list.canRetryRow(row), true)
+  list.setSelection(['s1'])
+  assert.deepEqual(list.retryIds.value, ['s1'])
+  assert.equal(list.canRetry.value, true)
 })
 
 test('library tracks multiVersionIds from visible rows and server selection', async (t) => {

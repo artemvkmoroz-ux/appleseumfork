@@ -146,6 +146,9 @@ func (s *Service) target(source string, r *http.Request) string {
 	}
 	switch {
 	case source == "Hosting" && strings.HasPrefix(r.URL.Path, "/packages/"):
+		if strings.HasSuffix(r.URL.Path, ".png") {
+			return "/packages/{share}/{file}.png"
+		}
 		return "/packages/{share}/{file}.ipa"
 	case source == "Hosting" && strings.HasPrefix(r.URL.Path, "/manifests/"):
 		return "/manifests/{share}.plist"

@@ -2,6 +2,11 @@ import type { Page } from '@playwright/test'
 import { test, expect } from './fixtures.ts'
 
 async function lists(page: Page, downloadsActive = false) {
+  await page.addInitScript(() => {
+    if (localStorage.getItem('appleseum.catalogSection') === null) {
+      localStorage.setItem('appleseum.catalogSection', 'appstore')
+    }
+  })
   const requests: URL[] = []
   const items = Array.from({ length: 35 }, (_, index) => ({
     id: String(index + 1),

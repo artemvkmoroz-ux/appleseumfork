@@ -12,12 +12,13 @@ defineProps<{
     accent?: boolean
   }[]
   full?: boolean
+  wrap?: boolean
   disabled?: boolean
 }>()
 </script>
 
 <template>
-  <div class="segmented-control" :class="{ full }" role="group" :aria-label="label">
+  <div class="segmented-control" :class="{ full, wrap }" role="group" :aria-label="label">
     <button
       v-for="option in options"
       :key="option.value"
@@ -50,6 +51,22 @@ defineProps<{
 .segmented-control.full {
   width: 100%;
 }
+.segmented-control.wrap {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  width: auto;
+}
+.segmented-control.full.wrap {
+  width: 100%;
+}
+.segmented-control.wrap > button {
+  flex: 0 1 auto;
+  min-width: max-content;
+}
+.segmented-control.full.wrap > button {
+  flex: 1 1 auto;
+}
 .segmented-control > button {
   min-height: var(--s8);
   padding: var(--s1) var(--s4);
@@ -77,6 +94,13 @@ defineProps<{
   }
   .segmented-control.full {
     width: 100%;
+  }
+  .segmented-control.wrap {
+    width: 100%;
+  }
+  .segmented-control.wrap > button {
+    flex: 1 1 auto;
+    padding: var(--s1) var(--s3);
   }
 }
 </style>

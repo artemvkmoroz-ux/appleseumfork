@@ -2,6 +2,7 @@ package ipa
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -13,7 +14,12 @@ import (
 	"github.com/hyperion-cs/appleseum/applekit/internal/bundle"
 	"github.com/hyperion-cs/appleseum/applekit/internal/fairplay"
 	"github.com/hyperion-cs/appleseum/applekit/internal/plistutil"
+	"github.com/hyperion-cs/appleseum/applekit/internal/zipnorm"
 	"howett.net/plist"
+)
+
+const (
+	repackWriteBuffer = 65_536
 )
 
 // TargetKey holds decrypted target FairPlay credentials for synthesizing SINF entries.
@@ -73,6 +79,18 @@ type RepackOptions struct {
 	PortableManifest []byte
 	RemovePortable   bool
 	AllowInPlace     bool
+	NormalizeZip     bool
+}
+
+// NeedsZipNormalization reports whether ipaPath contains non-normalized ZIP entry headers
+// that require full archive normalization via repackAtomic.
+func NeedsZipNormalization(ipaPath string) (bool, error) {
+	zr, err := zip.OpenReader(ipaPath)
+	if err != nil {
+		return false, err
+	}
+	defer zr.Close()
+	return zipnorm.NeedsNormalization(&zr.Reader), nil
 }
 
 // CleanItunesMetadata strips account-identifying keys from iTunesMetadata.plist
@@ -142,7 +160,7 @@ func RepackIpa(ctx context.Context, srcPath, dstPath string, opts RepackOptions)
 		}
 	}
 
-	removeSet, addEntries, ownedSecret, modTime, changed, err := planRepack(srcPath, opts)
+	removeSet, addEntries, ownedSecret, modTime, changed, needsNorm, err := planRepack(srcPath, opts)
 	if ownedSecret != nil {
 		defer clear(ownedSecret)
 	}
@@ -156,7 +174,7 @@ func RepackIpa(ctx context.Context, srcPath, dstPath string, opts RepackOptions)
 		return false, copyArchiveFile(ctx, srcPath, dstPath)
 	}
 
-	if srcPath == dstPath && opts.AllowInPlace {
+	if srcPath == dstPath && opts.AllowInPlace && !(opts.NormalizeZip && needsNorm) {
 		if err := repackTailInPlace(dstPath, removeSet, addEntries, modTime); err == nil {
 			return true, nil
 		} else if !errors.Is(err, ErrOverlayNotTailContiguous) {
@@ -170,18 +188,22 @@ func RepackIpa(ctx context.Context, srcPath, dstPath string, opts RepackOptions)
 	return true, nil
 }
 
-func planRepack(srcPath string, opts RepackOptions) (removeSet map[string]bool, addEntries []OverlayEntry, ownedSecret []byte, modTime time.Time, changed bool, err error) {
+func planRepack(srcPath string, opts RepackOptions) (removeSet map[string]bool, addEntries []OverlayEntry, ownedSecret []byte, modTime time.Time, changed, needsNorm bool, err error) {
 	info, err := os.Stat(srcPath)
 	if err != nil {
-		return nil, nil, nil, time.Time{}, false, err
+		return nil, nil, nil, time.Time{}, false, false, err
 	}
 	modTime = info.ModTime()
 
 	zr, err := zip.OpenReader(srcPath)
 	if err != nil {
-		return nil, nil, nil, time.Time{}, false, err
+		return nil, nil, nil, time.Time{}, false, false, err
 	}
 	defer zr.Close()
+	needsNorm = zipnorm.NeedsNormalization(&zr.Reader)
+	if opts.NormalizeZip && needsNorm {
+		changed = true
+	}
 
 	removeSet = make(map[string]bool)
 	var metaFile, portableFile *zip.File
@@ -208,11 +230,11 @@ func planRepack(srcPath string, opts RepackOptions) (removeSet map[string]bool, 
 	if opts.CleanMetadata && metaFile != nil {
 		rawMeta, err := readZipBytes(metaFile, maxItunesMetadataBytes)
 		if err != nil {
-			return nil, nil, nil, time.Time{}, false, err
+			return nil, nil, nil, time.Time{}, false, false, err
 		}
 		cleaned, metaChanged, err := CleanItunesMetadata(rawMeta)
 		if err != nil {
-			return nil, nil, nil, time.Time{}, false, err
+			return nil, nil, nil, time.Time{}, false, false, err
 		}
 		if metaChanged {
 			removeSet["iTunesMetadata.plist"] = true
@@ -246,7 +268,7 @@ func planRepack(srcPath string, opts RepackOptions) (removeSet map[string]bool, 
 		existing, readErr := readZipBytes(portableFile, maxPortableManifestBytes)
 		if readErr != nil {
 			clear(existing)
-			return nil, nil, nil, time.Time{}, false, readErr
+			return nil, nil, nil, time.Time{}, false, false, readErr
 		}
 		ownedSecret = existing
 		removeSet[PortableManifestFilename] = true
@@ -254,7 +276,7 @@ func planRepack(srcPath string, opts RepackOptions) (removeSet map[string]bool, 
 		changed = true
 	}
 
-	return removeSet, addEntries, ownedSecret, modTime, changed, nil
+	return removeSet, addEntries, ownedSecret, modTime, changed, needsNorm, nil
 }
 
 func repackTailInPlace(path string, removeSet map[string]bool, addEntries []OverlayEntry, modTime time.Time) error {
@@ -312,36 +334,27 @@ func repackAtomic(ctx context.Context, srcPath, dstPath string, removeSet map[st
 		}
 	}()
 
-	zw := zip.NewWriter(tmpFile)
-	for _, f := range zr.File {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if removeSet[f.Name] {
-			continue
-		}
-		if err := zw.Copy(f); err != nil {
-			return err
-		}
+	bw := bufio.NewWriterSize(tmpFile, repackWriteBuffer)
+	zw := zip.NewWriter(bw)
+	if err := zipnorm.CopyRawEntries(ctx, &zr.Reader, zw, removeSet, nil); err != nil {
+		return err
 	}
 	for _, entry := range addEntries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		header := &zip.FileHeader{
-			Name:     entry.Name,
-			Method:   zip.Store,
-			Modified: modTime,
+		method := uint16(zip.Deflate)
+		if entry.Name == PortableManifestFilename {
+			method = zip.Store
 		}
-		w, err := zw.CreateHeader(header)
-		if err != nil {
-			return err
-		}
-		if _, err := w.Write(entry.Body); err != nil {
+		if err := zipnorm.WriteFile(zw, entry.Name, entry.Body, method, modTime); err != nil {
 			return err
 		}
 	}
 	if err := zw.Close(); err != nil {
+		return err
+	}
+	if err := bw.Flush(); err != nil {
 		return err
 	}
 	if err := tmpFile.Sync(); err != nil {

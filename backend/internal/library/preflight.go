@@ -56,26 +56,26 @@ func (s *Service) Preflight(ctx context.Context, scope db.Scope, input wire.Sele
 			_, canUnbind = verifySinfList(path, &inspected, auth, false)
 		}
 
-		sigStatus := wire.PreflightSignatureWarning
-		statusOk := inspected.CodeSign.Status == ipa.CodeSignAppleAppStore || inspected.CodeSign.Status == ipa.CodeSignAppleDeveloper
-		integrityOk := inspected.CodeSign.Integrity == ipa.CodeSignIntegrityNone || inspected.CodeSign.Integrity == ipa.CodeSignIntegrityValid
-		if statusOk && integrityOk {
-			sigStatus = wire.PreflightSignatureOk
-		}
+		sigStatus := wire.PreflightSignature(inspected.CodeSign.Installability())
 
 		rec := recordsById[entry.Id]
 		items = append(items, wire.SharePreflightItem{
-			Id:                entry.Id,
-			Name:              rec.Name,
-			Icon:              IconUrl(rec.Icon),
-			CanManage:         scope.Owns(entry.Owner),
-			FairPlay:          fpClass,
-			SinfUserHex:       sinfUserHex,
-			AccountHint:       inspected.AccountHint,
-			CanUnbind:         canUnbind,
-			Signature:         sigStatus,
-			CodeSignStatus:    wire.CodeSignStatus(inspected.CodeSign.Status),
-			CodeSignIntegrity: wire.CodeSignIntegrity(inspected.CodeSign.Integrity),
+			Id:                     entry.Id,
+			Name:                   rec.Name,
+			Icon:                   IconUrl(rec.Icon),
+			CanManage:              scope.Owns(entry.Owner),
+			FairPlay:               fpClass,
+			SinfUserHex:            sinfUserHex,
+			AccountHint:            inspected.AccountHint,
+			CanUnbind:              canUnbind,
+			Signature:              sigStatus,
+			CodeSignStatus:         wire.CodeSignStatus(inspected.CodeSign.Status),
+			CodeSignIntegrity:      wire.CodeSignIntegrity(inspected.CodeSign.Integrity),
+			HasProvisioningProfile: inspected.CodeSign.HasProvisioningProfile,
+			ProfileType:            wire.ProvisioningProfileType(inspected.CodeSign.ProfileType),
+			ProfileDeviceCount:     inspected.CodeSign.ProfileDeviceCount,
+			ProfileExpired:         inspected.CodeSign.ProfileExpired,
+			CertExpired:            inspected.CodeSign.CertExpired,
 		})
 	}
 

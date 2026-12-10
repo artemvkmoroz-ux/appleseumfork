@@ -268,7 +268,10 @@ test('delete all keeps its warning open and cancellation preserves downloads', a
 })
 
 for (const width of [320, 1_280]) {
-  test(`IPA import button works without Apple sign-in at ${width}px`, async ({ page }) => {
+  test(`IPA import button works without Apple sign-in at ${width}px`, async ({
+    page,
+    browserName,
+  }) => {
     await page.setViewportSize({ width, height: 812 })
     await fakeApi(page, false)
     let imports = 0
@@ -286,7 +289,8 @@ for (const width of [320, 1_280]) {
       expect(request.headers()['content-disposition']).toBe(
         "attachment; filename*=UTF-8''existing.ipa",
       )
-      expect(request.postData()).toBe('synthetic IPA')
+      // Playwright WebKit's route interceptor omits XHR File bodies from postData().
+      if (browserName !== 'webkit') expect(request.postData()).toBe('synthetic IPA')
       imports++
       await route.fulfill({ status: 201, json: { id: 'imported' } })
     })
@@ -1131,12 +1135,19 @@ test('grouped library rows show count and release date, details switches version
         codeSign: {
           status: 'apple_app_store',
           integrity: 'valid',
+          signature: 'ok',
           signer: '',
           issuer: '',
           teamId: 'TEAM123',
           identifier: 'com.example.multi',
           hasCodeResources: true,
           hasProvisioningProfile: false,
+          profileType: '',
+          profileDeviceCount: 0,
+          profileExpiresAt: '',
+          profileExpired: false,
+          certExpiresAt: '',
+          certExpired: false,
           hasPreEncryptHashes: true,
         },
         fairPlay: {
@@ -1181,6 +1192,11 @@ test('grouped library rows show count and release date, details switches version
           signature: 'ok',
           codeSignStatus: 'apple_app_store',
           codeSignIntegrity: 'valid',
+          hasProvisioningProfile: false,
+          profileType: '',
+          profileDeviceCount: 0,
+          profileExpired: false,
+          certExpired: false,
         })),
         keys: [],
         currentAccountUserHex: '',
@@ -1222,7 +1238,8 @@ test('grouped library rows show count and release date, details switches version
     .getByRole('button', { name: 'Детали', exact: true })
     .click()
   const detailsDialog = page.getByRole('dialog', { name: 'Multi App', exact: true })
-  await detailsDialog.getByRole('button', { name: /2\.0 \(16\.0\+\)/ }).click()
+  await expect(detailsDialog.locator('.details-version-bar')).toContainText('2.0 (16.0+)')
+  await detailsDialog.getByRole('button', { name: 'и ещё 1 шт.', exact: true }).click()
   const versionModal = page.getByRole('dialog', { name: 'Выбор версии', exact: true })
   await expect(versionModal).toContainText('Новейшая из скачанных')
   await expect(versionModal).not.toContainText('Последняя доступная')

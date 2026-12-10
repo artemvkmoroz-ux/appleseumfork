@@ -3,40 +3,82 @@ package storeclient
 import (
 	"cmp"
 	"context"
+	"encoding/hex"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+
+	"github.com/hyperion-cs/appleseum/applekit/ipa"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 
 	"appleseum/backend/internal/db"
 	"appleseum/backend/internal/fault"
 	"appleseum/backend/internal/library"
 	"appleseum/backend/internal/paging"
+	"appleseum/backend/internal/searchnorm"
 	"appleseum/backend/internal/storeindex"
 	"appleseum/backend/internal/wire"
-	"github.com/hyperion-cs/appleseum/applekit/ipa"
 )
 
 const (
 	maxCursorTextLength = 4_096
 )
 
+type mergedVersion struct {
+	bundle storeindex.Bundle
+	ver    storeindex.Version
+}
+
+type catalogEntry struct {
+	id          string
+	productId   string
+	name        string
+	nameKey     string
+	icon        string
+	country     string
+	categories  []wire.StoreCategory
+	catSet      map[string]bool
+	tags        []wire.StoreTag
+	tagSet      map[string]bool
+	aliases     []string
+	nameField   searchnorm.Field
+	aliasFields []searchnorm.Field
+	searchDoc   searchnorm.Doc
+	versions    []mergedVersion
+	latest      mergedVersion
+}
+
+type catalogCache struct {
+	entries     []catalogEntry
+	byId        map[string]catalogEntry
+	byBundle    map[string]int
+	bundleIcons map[string]string
+	bundleTags  map[string][]wire.StoreTag
+	facets      wire.StoreFacets
+}
+
 type storeRow struct {
-	app       storeindex.App
-	tags      []wire.StoreTag
+	entry     catalogEntry
 	inLibrary bool
-	latest    storeindex.Version
+	rank      int
+}
+
+type storeDownloadChoice struct {
+	bundleId string
+	cdHash   string
 }
 
 // Stores lists all configured store sources and their cached sync state.
-func (s *Service) Stores() wire.StoreListResult {
+func (s *Service) Stores(ctx context.Context) wire.StoreListResult {
 	out := make([]wire.StoreSourceInfo, 0, len(s.order))
 	for _, id := range s.order {
-		entry := s.stores[id]
-		_, _, info := entry.snapshot()
-		out = append(out, info)
+		out = append(out, s.snapshotInfo(ctx, s.stores[id]))
 	}
 	return wire.StoreListResult{
 		Stores:   out,
@@ -45,7 +87,7 @@ func (s *Service) Stores() wire.StoreListResult {
 }
 
 // IconFile resolves a cached store icon path after validating storeId and icon filename.
-func (s *Service) IconFile(storeId, name string) (string, error) {
+func (s *Service) IconFile(ctx context.Context, storeId, name string) (string, error) {
 	entry, err := s.resolveEntry(storeId)
 	if err != nil {
 		return "", err
@@ -53,7 +95,23 @@ func (s *Service) IconFile(storeId, name string) (string, error) {
 	if !storeindex.ValidIconName(name) {
 		return "", fault.NotFound
 	}
-	path := filepath.Join(entry.dir, iconsCacheDirName, name)
+	iconsDir := filepath.Join(entry.dir, iconsCacheDirName)
+	if entry.cfg.LocalSnapshot != nil {
+		entry.mu.RLock()
+		iconsDir = entry.localIconsDir
+		entry.mu.RUnlock()
+		if iconsDir == "" {
+			snap, snapErr := entry.cfg.LocalSnapshot(ctx)
+			if snapErr != nil {
+				return "", snapErr
+			}
+			iconsDir = snap.IconsDir
+		}
+	}
+	if iconsDir == "" {
+		return "", fault.NotFound
+	}
+	path := filepath.Join(iconsDir, name)
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return "", fault.NotFound
@@ -61,13 +119,13 @@ func (s *Service) IconFile(storeId, name string) (string, error) {
 	return path, nil
 }
 
-// Catalog returns one cursor page of apps from storeId matching q, enriched with library presence.
+// Catalog returns one cursor page of products and standalone bundles matching q, along with full store facets.
 func (s *Service) Catalog(ctx context.Context, scope db.Scope, storeId string, q db.Query) (wire.StoreCatalogPage, error) {
-	entry, err := s.resolveEntry(storeId)
+	entry, _, cache, _, err := s.resolveCatalog(ctx, storeId)
 	if err != nil {
 		return wire.StoreCatalogPage{}, err
 	}
-	idx, tagById, err := s.EnsureSynced(ctx, entry.cfg.Id)
+	sortKey, err := validateStoreSort(q)
 	if err != nil {
 		return wire.StoreCatalogPage{}, err
 	}
@@ -75,35 +133,26 @@ func (s *Service) Catalog(ctx context.Context, scope db.Scope, storeId string, q
 	if err != nil {
 		return wire.StoreCatalogPage{}, err
 	}
-	rows := filterStoreRows(idx, tagById, matcher, q.Search)
-	sortKey, numeric, err := validateStoreSort(q)
-	if err != nil {
-		return wire.StoreCatalogPage{}, err
-	}
+	rows := filterCatalogRows(cache, matcher, q.Search, q.Countries, q.Categories, q.Tags)
 	slices.SortFunc(rows, func(a, b storeRow) int {
-		c := compareStoreRows(a, b, sortKey)
-		if q.Desc != q.Page.Back {
+		c := compareCatalogRows(a, b, sortKey, q.Desc)
+		if q.Page.Back {
 			return -c
 		}
 		return c
 	})
+
 	total := int64(len(rows))
 	filtered := rows
 	if q.Page.After != nil {
-		filtered = filterAfterCursor(rows, sortKey, numeric, q.Desc != q.Page.Back, *q.Page.After)
+		filtered = filterAfterCursor(rows, sortKey, q.Desc, q.Page.Back, *q.Page.After)
 	}
 	if len(filtered) == 0 && q.Page.After != nil {
 		// Fall back to the edge page when cursor rows disappeared.
 		fallback := paging.Page{Limit: q.Page.Limit, Back: !q.Page.Back}
-		rowsDesc := rows
-		slices.SortFunc(rowsDesc, func(a, b storeRow) int {
-			c := compareStoreRows(a, b, sortKey)
-			if q.Desc != fallback.Back {
-				return -c
-			}
-			return c
-		})
-		filtered = rowsDesc
+		rowsReversed := slices.Clone(rows)
+		slices.Reverse(rowsReversed)
+		filtered = rowsReversed
 		q.Page = fallback
 	}
 
@@ -126,29 +175,22 @@ func (s *Service) Catalog(ctx context.Context, scope db.Scope, storeId string, q
 		Items:    items,
 		Next:     next,
 		Previous: previous,
+		Facets:   cache.facets,
 	}, nil
 }
 
-// Select resolves either explicit bundle IDs or a search filter against the store index.
+// Select resolves either explicit catalog item IDs or a search/facet filter against the store index.
 func (s *Service) Select(ctx context.Context, storeId string, input wire.Selection) ([]string, error) {
-	entry, err := s.resolveEntry(storeId)
+	_, _, cache, _, err := s.resolveCatalog(ctx, storeId)
 	if err != nil {
 		return nil, err
 	}
-	idx, tagById, err := s.EnsureSynced(ctx, entry.cfg.Id)
-	if err != nil {
-		return nil, err
-	}
-	return s.selectFromIndex(idx, tagById, input)
+	return selectFromCache(cache, input)
 }
 
-// Versions returns available builds for the requested bundle IDs, marking builds already in scope.
+// Versions returns available builds for the requested catalog items, marking builds already in scope.
 func (s *Service) Versions(ctx context.Context, scope db.Scope, req wire.StoreVersionsRequest) (wire.StoreVersionsResult, error) {
-	entry, err := s.resolveEntry(req.StoreId)
-	if err != nil {
-		return wire.StoreVersionsResult{}, err
-	}
-	idx, tagById, err := s.EnsureSynced(ctx, entry.cfg.Id)
+	entry, _, cache, _, err := s.resolveCatalog(ctx, req.StoreId)
 	if err != nil {
 		return wire.StoreVersionsResult{}, err
 	}
@@ -157,91 +199,104 @@ func (s *Service) Versions(ctx context.Context, scope db.Scope, req wire.StoreVe
 		return wire.StoreVersionsResult{}, err
 	}
 	apps := make([]wire.StoreAppVersions, 0, len(req.Ids))
-	for _, bundleId := range req.Ids {
-		app, _, ok := storeindex.FindApp(*idx, bundleId)
+	for _, id := range req.Ids {
+		ce, ok := cache.byId[id]
 		if !ok {
 			return wire.StoreVersionsResult{}, fault.NotFound
 		}
-		versions := make([]wire.StoreVersionOption, len(app.Versions))
-		for i, ver := range app.Versions {
+		versions := make([]wire.StoreVersionOption, len(ce.versions))
+		for i, mv := range ce.versions {
+			verIcon := mv.bundle.Icon
+			if verIcon == "" {
+				verIcon = ce.icon
+			}
+			var verTags []wire.StoreTag
+			if ce.productId != "" {
+				if bTags := cache.bundleTags[mv.bundle.Id]; len(bTags) > 0 {
+					verTags = slices.Clone(bTags)
+				}
+			}
 			versions[i] = wire.StoreVersionOption{
-				Version:    ver.Version,
-				Build:      ver.Build,
-				MinimumOs:  ver.MinOs,
-				ReleasedAt: ver.ReleasedAt,
-				CdHash:     ver.CdHash,
-				Sha256:     ver.File.Sha256,
-				FilePath:   ver.File.Path,
-				Size:       int64(ver.File.Size),
-				InLibrary:  matcher.hasVersion(app.BundleId, ver),
-				Latest:     i == 0,
+				BundleId:      mv.bundle.Id,
+				BundleName:    mv.bundle.Name,
+				DeveloperName: mv.bundle.DeveloperName,
+				DeveloperUrl:  formatDeveloperUrl(mv.bundle.DeveloperId),
+				AppId:         formatUintPositive(mv.bundle.AppStoreId),
+				Icon:          storeIconUrl(entry.cfg.Id, verIcon),
+				Tags:          verTags,
+				Version:       mv.ver.Version,
+				Build:         mv.ver.Build,
+				MinimumOs:     mv.ver.MinOs,
+				ReleasedAt:    mv.ver.ReleasedAt,
+				CdHash:        mv.ver.CdHash,
+				Sha256:        mv.ver.File.Sha256,
+				FilePath:      mv.ver.File.Path,
+				Size:          int64(mv.ver.File.Size),
+				InLibrary:     matcher.hasVersion(mv.bundle.Id, mv.ver),
+				Latest:        i == 0,
 			}
 		}
-		appId := ""
-		if app.AppId > 0 {
-			appId = strconv.FormatUint(app.AppId, 10)
-		}
-		developerUrl := ""
-		if app.ArtistId > 0 && app.ArtistId <= math.MaxInt64 {
-			developerUrl = ipa.DeveloperUrl(int64(app.ArtistId))
-		}
 		apps = append(apps, wire.StoreAppVersions{
-			BundleId:     app.BundleId,
-			AppId:        appId,
-			Name:         app.Name,
-			ArtistName:   app.ArtistName,
-			DeveloperUrl: developerUrl,
-			Icon:         storeIconUrl(entry.cfg.Id, app.Icon),
-			Tags:         resolveAppTags(app, tagById),
-			Aliases:      collectAppAliases(app, tagById),
+			Id:           ce.id,
+			ProductId:    ce.productId,
+			BundleId:     ce.latest.bundle.Id,
+			AppId:        formatUintPositive(ce.latest.bundle.AppStoreId),
+			Name:         ce.name,
+			ArtistName:   ce.latest.bundle.DeveloperName,
+			DeveloperUrl: formatDeveloperUrl(ce.latest.bundle.DeveloperId),
+			Icon:         storeIconUrl(entry.cfg.Id, ce.icon),
+			Country:      ce.country,
+			Categories:   ce.categories,
+			Tags:         ce.tags,
+			Aliases:      ce.aliases,
 			Versions:     versions,
 		})
 	}
 	return wire.StoreVersionsResult{Apps: apps}, nil
 }
 
-// QueueDownloads validates selected apps/versions from the store and queues them for HTTP download.
+// QueueDownloads validates selected catalog items/versions from the store and queues them for HTTP download.
 func (s *Service) QueueDownloads(ctx context.Context, scope db.Scope, sessionId string, req wire.StoreDownloadRequest) error {
-	entry, err := s.resolveEntry(req.StoreId)
+	entry, idx, cache, iconsDir, err := s.resolveCatalog(ctx, req.StoreId)
 	if err != nil {
 		return err
 	}
-	idx, tagById, err := s.EnsureSynced(ctx, entry.cfg.Id)
+	itemIds, err := selectFromCache(cache, req.Selection)
 	if err != nil {
 		return err
 	}
-	bundleIds, err := s.selectFromIndex(idx, tagById, req.Selection)
-	if err != nil {
-		return err
-	}
-	if len(bundleIds) == 0 {
+	if len(itemIds) == 0 {
 		return fault.NotFound
 	}
-	selectedSet := make(map[string]bool, len(bundleIds))
-	for _, bid := range bundleIds {
-		selectedSet[bid] = true
+	selectedSet := make(map[string]bool, len(itemIds))
+	for _, id := range itemIds {
+		selectedSet[id] = true
 	}
-	chosenHash := make(map[string]string, len(req.Versions))
+	chosenVer := make(map[string]storeDownloadChoice, len(req.Versions))
 	for _, v := range req.Versions {
-		if !selectedSet[v.BundleId] {
+		key := v.ItemId
+		if key == "" {
+			key = v.BundleId
+		}
+		if !selectedSet[key] {
 			return fault.InvalidRequest
 		}
-		chosenHash[v.BundleId] = v.CdHash
+		chosenVer[key] = storeDownloadChoice{bundleId: v.BundleId, cdHash: v.CdHash}
 	}
 
 	filesBase := strings.TrimRight(idx.Store.FilesUrl, "/")
-	inputs := make([]db.StoreDownloadInput, 0, len(bundleIds))
-	for _, bundleId := range bundleIds {
-		app, _, ok := storeindex.FindApp(*idx, bundleId)
-		if !ok || len(app.Versions) == 0 {
+	inputs := make([]db.StoreDownloadInput, 0, len(itemIds))
+	for _, itemId := range itemIds {
+		ce, ok := cache.byId[itemId]
+		if !ok || len(ce.versions) == 0 {
 			return fault.NotFound
 		}
-		ver := app.Versions[0]
-		if wantHash := chosenHash[bundleId]; wantHash != "" {
+		mv := ce.latest
+		if choice, hasChoice := chosenVer[itemId]; hasChoice {
 			matched := false
-			for _, candidate := range app.Versions {
-				if candidate.CdHash == wantHash {
-					ver = candidate
+			for _, candidate := range ce.versions {
+				if candidate.bundle.Id == choice.bundleId && candidate.ver.CdHash == choice.cdHash {
+					mv = candidate
 					matched = true
 					break
 				}
@@ -250,29 +305,35 @@ func (s *Service) QueueDownloads(ctx context.Context, scope db.Scope, sessionId 
 				return fault.InvalidRequest
 			}
 		}
-		appId := int64(app.AppId)
-		if appId <= 0 {
-			appId = library.ImportedAppId(app.BundleId)
+		var appId int64
+		if mv.bundle.AppStoreId > 0 && mv.bundle.AppStoreId <= math.MaxInt64 {
+			appId = int64(mv.bundle.AppStoreId)
+		} else {
+			appId = library.ImportedAppId(mv.bundle.Id)
+		}
+		iconName := mv.bundle.Icon
+		if iconName == "" {
+			iconName = ce.icon
 		}
 		var iconPath string
-		if storeindex.ValidIconName(app.Icon) {
-			iconPath = filepath.Join(entry.dir, iconsCacheDirName, app.Icon)
+		if iconsDir != "" && storeindex.ValidIconName(iconName) {
+			iconPath = filepath.Join(iconsDir, iconName)
 		}
 		inputs = append(inputs, db.StoreDownloadInput{
 			Id:         db.NewId(),
 			StoreId:    entry.cfg.Id,
-			Name:       app.Name,
-			Bundle:     app.BundleId,
-			Version:    ver.Version,
-			Build:      ver.Build,
-			MinOs:      ver.MinOs,
-			ReleasedAt: ver.ReleasedAt,
-			CdHash:     ver.CdHash,
-			Url:        filesBase + "/" + strings.TrimLeft(ver.File.Path, "/"),
-			Sha256:     ver.File.Sha256,
+			Name:       mv.bundle.Name,
+			Bundle:     mv.bundle.Id,
+			Version:    mv.ver.Version,
+			Build:      mv.ver.Build,
+			MinOs:      mv.ver.MinOs,
+			ReleasedAt: mv.ver.ReleasedAt,
+			CdHash:     mv.ver.CdHash,
+			Url:        filesBase + "/" + strings.TrimLeft(mv.ver.File.Path, "/"),
+			Sha256:     mv.ver.File.Sha256,
 			IconPath:   iconPath,
 			AppId:      appId,
-			Size:       int64(ver.File.Size),
+			Size:       int64(mv.ver.File.Size),
 		})
 	}
 	enqueued, err := s.db.EnqueueStoreDownloads(ctx, scope, sessionId, inputs)
@@ -285,20 +346,20 @@ func (s *Service) QueueDownloads(ctx context.Context, scope db.Scope, sessionId 
 	return nil
 }
 
-func (s *Service) selectFromIndex(idx *storeindex.Index, tagById map[string]storeindex.Tag, input wire.Selection) ([]string, error) {
+func selectFromCache(cache *catalogCache, input wire.Selection) ([]string, error) {
 	if f := input.Filter; f != nil {
-		rows := filterStoreRows(idx, tagById, nil, f.Query)
+		rows := filterCatalogRows(cache, nil, f.Query, f.Countries, f.Categories, f.Tags)
 		if len(rows) > wire.MaxSelectionSize {
 			return nil, fault.SelectionTooLarge
 		}
 		ids := make([]string, len(rows))
 		for i, r := range rows {
-			ids[i] = r.app.BundleId
+			ids[i] = r.entry.id
 		}
 		return ids, nil
 	}
 	for _, id := range input.Ids {
-		if _, _, ok := storeindex.FindApp(*idx, id); !ok {
+		if _, ok := cache.byId[id]; !ok {
 			return nil, fault.NotFound
 		}
 	}
@@ -310,8 +371,16 @@ type libraryMatcher struct {
 	versions map[string][]db.StoreLibraryEntry
 }
 
-func (m *libraryMatcher) hasBundle(bundleId string) bool {
-	return m != nil && m.bundles[bundleId]
+func (m *libraryMatcher) hasEntry(ce catalogEntry) bool {
+	if m == nil {
+		return false
+	}
+	for _, mv := range ce.versions {
+		if m.bundles[mv.bundle.Id] {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *libraryMatcher) hasVersion(bundleId string, ver storeindex.Version) bool {
@@ -345,180 +414,482 @@ func (s *Service) libraryMatcher(ctx context.Context, scope db.Scope) (*libraryM
 	return m, nil
 }
 
-func filterStoreRows(idx *storeindex.Index, tagById map[string]storeindex.Tag, matcher *libraryMatcher, rawQuery string) []storeRow {
-	needle := strings.ToLower(strings.TrimSpace(rawQuery))
-	rows := make([]storeRow, 0, len(idx.Apps))
-	for _, app := range idx.Apps {
-		if needle != "" && !matchesStoreApp(app, tagById, needle) {
-			continue
-		}
-		row := storeRow{
-			app:       app,
-			tags:      resolveAppTags(app, tagById),
-			inLibrary: matcher.hasBundle(app.BundleId),
-		}
-		if len(app.Versions) > 0 {
-			row.latest = app.Versions[0]
-		}
-		rows = append(rows, row)
+func buildCatalogCache(idx *storeindex.Index) *catalogCache {
+	cache := &catalogCache{
+		byId:        make(map[string]catalogEntry),
+		byBundle:    make(map[string]int),
+		bundleIcons: make(map[string]string),
+		bundleTags:  make(map[string][]wire.StoreTag),
+		facets: wire.StoreFacets{
+			Countries:  []string{},
+			Categories: []wire.StoreCategory{},
+			Tags:       []wire.StoreTag{},
+		},
 	}
-	return rows
-}
+	if idx == nil {
+		return cache
+	}
 
-func resolveAppTags(app storeindex.App, tagById map[string]storeindex.Tag) []wire.StoreTag {
-	out := make([]wire.StoreTag, 0, len(app.Tags))
-	for _, tid := range app.Tags {
-		tag, ok := tagById[tid]
-		if !ok {
+	catById := make(map[string]storeindex.Category, len(idx.Categories))
+	for _, c := range idx.Categories {
+		catById[c.Id] = c
+	}
+	tagById := make(map[string]storeindex.Tag, len(idx.Tags))
+	for _, t := range idx.Tags {
+		tagById[t.Id] = t
+	}
+	bundlesByProd := make(map[string][]storeindex.Bundle)
+	var standalone []storeindex.Bundle
+	for _, b := range idx.Bundles {
+		if len(b.Versions) == 0 {
 			continue
 		}
-		out = append(out, wire.StoreTag{
-			Id:     tag.Id,
-			Name:   tag.Name,
-			Color:  storeindex.NormalizeTagColor(tag.Color),
-			Weight: tag.Weight,
+		if len(b.Tags) > 0 {
+			if bTags, _, _, _ := resolveTags(b.Tags, tagById); len(bTags) > 0 {
+				cache.bundleTags[b.Id] = bTags
+			}
+		}
+		if b.ProductId != "" {
+			bundlesByProd[b.ProductId] = append(bundlesByProd[b.ProductId], b)
+		} else {
+			standalone = append(standalone, b)
+		}
+	}
+
+	// Collator created locally per cache build so concurrent reads stay data-race free.
+	collator := collate.New(language.Russian, collate.IgnoreCase, collate.Numeric)
+	var keyBuf collate.Buffer
+	encodeNameKey := func(name string) string {
+		keyBuf.Reset()
+		key := collator.KeyFromString(&keyBuf, name)
+		return string(nameScriptBucket(name)) + hex.EncodeToString(key)
+	}
+	catSortKey := make(map[string]string, len(idx.Categories))
+	for _, c := range idx.Categories {
+		catSortKey[c.Id] = encodeNameKey(c.Name.Primary())
+	}
+
+	appendEntry := func(ce catalogEntry) {
+		ce.nameKey = encodeNameKey(ce.name)
+		pos := len(cache.entries)
+		cache.entries = append(cache.entries, ce)
+		cache.byId[ce.id] = ce
+		for _, mv := range ce.versions {
+			if mv.bundle.Id == "" {
+				continue
+			}
+			if _, seen := cache.byBundle[mv.bundle.Id]; !seen {
+				cache.byBundle[mv.bundle.Id] = pos
+			}
+			if mv.bundle.Icon != "" && cache.bundleIcons[mv.bundle.Id] == "" {
+				cache.bundleIcons[mv.bundle.Id] = mv.bundle.Icon
+			}
+		}
+	}
+
+	for _, prod := range idx.Products {
+		members := bundlesByProd[prod.Id]
+		if len(members) == 0 {
+			continue
+		}
+		allVers := make([]mergedVersion, 0)
+		for _, b := range members {
+			for _, v := range b.Versions {
+				allVers = append(allVers, mergedVersion{bundle: b, ver: v})
+			}
+		}
+		slices.SortFunc(allVers, compareMergedVersionsNewestFirst)
+		latest := allVers[0]
+		icon := prod.Icon
+		country := prod.Country
+		if country == "" {
+			country = latest.bundle.Country
+		}
+
+		catIds := make([]string, 0, len(prod.Categories))
+		catIds = append(catIds, prod.Categories...)
+		var bundleAliases []string
+		searchFields := []string{prod.Name}
+		searchFields = append(searchFields, prod.Aliases...)
+		for _, b := range members {
+			catIds = append(catIds, b.Categories...)
+			bundleAliases = append(bundleAliases, b.Aliases...)
+			searchFields = appendBundleSearchFields(searchFields, b)
+		}
+
+		cats, catSet, catSearch, catAliases := resolveCategories(catIds, catById, catSortKey)
+		tags, tagSet, tagSearch, tagAliases := resolveTags(prod.Tags, tagById)
+		searchFields = append(searchFields, catSearch...)
+		searchFields = append(searchFields, tagSearch...)
+
+		aliases := collectUniqueStrings(prod.Aliases, bundleAliases, catAliases, tagAliases)
+		appendEntry(catalogEntry{
+			id:          "product:" + prod.Id,
+			productId:   prod.Id,
+			name:        prod.Name,
+			icon:        icon,
+			country:     country,
+			categories:  cats,
+			catSet:      catSet,
+			tags:        tags,
+			tagSet:      tagSet,
+			aliases:     aliases,
+			nameField:   searchnorm.PrepareField(prod.Name),
+			aliasFields: searchnorm.PrepareFields(prod.Aliases),
+			searchDoc:   searchnorm.PrepareDoc(searchFields...),
+			versions:    allVers,
+			latest:      latest,
 		})
 	}
-	slices.SortFunc(out, func(a, b wire.StoreTag) int {
-		if a.Weight != b.Weight {
-			return cmp.Compare(b.Weight, a.Weight)
+
+	for _, b := range standalone {
+		allVers := make([]mergedVersion, len(b.Versions))
+		for i, v := range b.Versions {
+			allVers[i] = mergedVersion{bundle: b, ver: v}
 		}
-		if c := cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+		slices.SortFunc(allVers, compareMergedVersionsNewestFirst)
+		latest := allVers[0]
+		cats, catSet, catSearch, catAliases := resolveCategories(b.Categories, catById, catSortKey)
+		tags, tagSet, tagSearch, tagAliases := resolveTags(b.Tags, tagById)
+		searchFields := appendBundleSearchFields(nil, b)
+		searchFields = append(searchFields, catSearch...)
+		searchFields = append(searchFields, tagSearch...)
+
+		aliases := collectUniqueStrings(b.Aliases, catAliases, tagAliases)
+		appendEntry(catalogEntry{
+			id:          b.Id,
+			name:        b.Name,
+			icon:        b.Icon,
+			country:     b.Country,
+			categories:  cats,
+			catSet:      catSet,
+			tags:        tags,
+			tagSet:      tagSet,
+			aliases:     aliases,
+			nameField:   searchnorm.PrepareField(b.Name),
+			aliasFields: searchnorm.PrepareFields(b.Aliases),
+			searchDoc:   searchnorm.PrepareDoc(searchFields...),
+			versions:    allVers,
+			latest:      latest,
+		})
+	}
+
+	// Build facets from the full unfiltered catalog.
+	countrySet := make(map[string]bool)
+	usedCats := make(map[string]wire.StoreCategory)
+	usedTags := make(map[string]wire.StoreTag)
+	for _, ce := range cache.entries {
+		if ce.country == "" {
+			cache.facets.HasNoCountry = true
+		} else {
+			countrySet[ce.country] = true
+		}
+		for _, c := range ce.categories {
+			usedCats[c.Id] = c
+		}
+		for _, t := range ce.tags {
+			usedTags[t.Id] = t
+		}
+	}
+	for c := range countrySet {
+		cache.facets.Countries = append(cache.facets.Countries, c)
+	}
+	slices.Sort(cache.facets.Countries)
+	for _, c := range usedCats {
+		cache.facets.Categories = append(cache.facets.Categories, c)
+	}
+	slices.SortFunc(cache.facets.Categories, func(a, b wire.StoreCategory) int {
+		if c := cmp.Compare(catSortKey[a.Id], catSortKey[b.Id]); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.Id, b.Id)
 	})
-	return out
+	for _, t := range usedTags {
+		cache.facets.Tags = append(cache.facets.Tags, t)
+	}
+	slices.SortFunc(cache.facets.Tags, compareStoreTags)
+
+	return cache
 }
 
-func collectAppAliases(app storeindex.App, tagById map[string]storeindex.Tag) []string {
-	out := make([]string, 0, len(app.Aliases))
-	seen := make(map[string]bool)
-	add := func(raw string) {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			return
+func nameScriptBucket(name string) byte {
+	for _, r := range name {
+		if !unicode.IsLetter(r) {
+			continue
 		}
-		key := strings.ToLower(trimmed)
-		if seen[key] {
-			return
+		if unicode.In(r, unicode.Cyrillic) {
+			return '0'
 		}
-		seen[key] = true
-		out = append(out, trimmed)
+		return '1'
 	}
-	for _, alias := range app.Aliases {
-		add(alias)
-	}
-	for _, tid := range app.Tags {
-		if tag, ok := tagById[tid]; ok {
-			for _, alias := range tag.Aliases {
-				add(alias)
-			}
-		}
-	}
-	return out
+	return '1'
 }
 
-func matchesStoreApp(app storeindex.App, tagById map[string]storeindex.Tag, needle string) bool {
-	if strings.Contains(strings.ToLower(app.Name), needle) ||
-		strings.Contains(strings.ToLower(app.BundleId), needle) ||
-		strings.Contains(strings.ToLower(app.ArtistName), needle) ||
-		(app.AppId > 0 && strings.Contains(strconv.FormatUint(app.AppId, 10), needle)) {
-		return true
+func compareMergedVersionsNewestFirst(a, b mergedVersion) int {
+	if c := storeindex.CompareVersionsNewestFirst(a.ver, b.ver); c != 0 {
+		return c
 	}
-	for _, alias := range app.Aliases {
-		if strings.Contains(strings.ToLower(alias), needle) {
-			return true
+	return cmp.Compare(a.bundle.Id, b.bundle.Id)
+}
+
+func resolveCategories(ids []string, catById map[string]storeindex.Category, catSortKey map[string]string) ([]wire.StoreCategory, map[string]bool, []string, []string) {
+	set := make(map[string]bool, len(ids))
+	out := make([]wire.StoreCategory, 0, len(ids))
+	var searchFields []string
+	var aliases []string
+	for _, cid := range ids {
+		if set[cid] {
+			continue
 		}
+		cat, ok := catById[cid]
+		if !ok {
+			continue
+		}
+		set[cid] = true
+		out = append(out, wire.StoreCategory{Id: cat.Id, Name: cat.Name.Clone()})
+		searchFields = append(searchFields, cat.Name.Values()...)
+		searchFields = append(searchFields, cat.Aliases...)
+		aliases = append(aliases, cat.Aliases...)
 	}
-	for _, tid := range app.Tags {
+	slices.SortFunc(out, func(a, b wire.StoreCategory) int {
+		if c := cmp.Compare(catSortKey[a.Id], catSortKey[b.Id]); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Id, b.Id)
+	})
+	return out, set, searchFields, aliases
+}
+
+func resolveTags(ids []string, tagById map[string]storeindex.Tag) ([]wire.StoreTag, map[string]bool, []string, []string) {
+	set := make(map[string]bool, len(ids))
+	out := make([]wire.StoreTag, 0, len(ids))
+	var searchFields []string
+	var aliases []string
+	for _, tid := range ids {
+		if set[tid] {
+			continue
+		}
 		tag, ok := tagById[tid]
 		if !ok {
 			continue
 		}
-		if strings.Contains(strings.ToLower(tag.Name), needle) {
-			return true
-		}
-		for _, alias := range tag.Aliases {
-			if strings.Contains(strings.ToLower(alias), needle) {
-				return true
+		set[tid] = true
+		out = append(out, wire.StoreTag{
+			Id:     tag.Id,
+			Name:   tag.Name.Clone(),
+			Color:  storeindex.NormalizeTagColor(tag.Color),
+			Weight: tag.Weight,
+		})
+		searchFields = append(searchFields, tag.Name.Values()...)
+		searchFields = append(searchFields, tag.Aliases...)
+		aliases = append(aliases, tag.Aliases...)
+	}
+	slices.SortFunc(out, compareStoreTags)
+	return out, set, searchFields, aliases
+}
+
+func appendBundleSearchFields(dst []string, b storeindex.Bundle) []string {
+	dst = append(dst, b.Name, b.Id, b.DeveloperName)
+	if b.AppStoreId > 0 {
+		dst = append(dst, strconv.FormatUint(b.AppStoreId, 10))
+	}
+	return append(dst, b.Aliases...)
+}
+
+func compareStoreTags(a, b wire.StoreTag) int {
+	return storeindex.CompareTagOrder(a.Weight, a.Name.Primary(), a.Id, b.Weight, b.Name.Primary(), b.Id)
+}
+
+func collectUniqueStrings(groups ...[]string) []string {
+	out := []string{}
+	seen := make(map[string]bool)
+	for _, g := range groups {
+		for _, raw := range g {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
 			}
+			key := strings.ToLower(trimmed)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func filterCatalogRows(cache *catalogCache, matcher *libraryMatcher, rawQuery string, countries, categories, tags []string) []storeRow {
+	query := searchnorm.PrepareQuery(rawQuery)
+	if strings.TrimSpace(rawQuery) != "" && query.Norm == "" {
+		return nil
+	}
+
+	var wantCountry map[string]bool
+	wantNoCountry := false
+	if len(countries) > 0 {
+		wantCountry = make(map[string]bool, len(countries))
+		for _, c := range countries {
+			if c == "none" {
+				wantNoCountry = true
+			} else {
+				wantCountry[c] = true
+			}
+		}
+	}
+	var wantCategory map[string]bool
+	if len(categories) > 0 {
+		wantCategory = make(map[string]bool, len(categories))
+		for _, cid := range categories {
+			wantCategory[cid] = true
+		}
+	}
+	var wantTag map[string]bool
+	if len(tags) > 0 {
+		wantTag = make(map[string]bool, len(tags))
+		for _, tid := range tags {
+			wantTag[tid] = true
+		}
+	}
+
+	rows := make([]storeRow, 0, len(cache.entries))
+	for _, ce := range cache.entries {
+		if !ce.searchDoc.Matches(query) {
+			continue
+		}
+		if len(countries) > 0 {
+			if ce.country == "" {
+				if !wantNoCountry {
+					continue
+				}
+			} else if !wantCountry[ce.country] {
+				continue
+			}
+		}
+		if wantCategory != nil && !matchesAnyKey(ce.catSet, wantCategory) {
+			continue
+		}
+		if wantTag != nil && !matchesAnyKey(ce.tagSet, wantTag) {
+			continue
+		}
+		rank := 0
+		if query.Norm != "" {
+			rank = searchnorm.RelevanceRank(ce.nameField, ce.aliasFields, ce.searchDoc, query)
+		}
+		rows = append(rows, storeRow{
+			entry:     ce,
+			inLibrary: matcher.hasEntry(ce),
+			rank:      rank,
+		})
+	}
+	return rows
+}
+
+func matchesAnyKey(have, want map[string]bool) bool {
+	for k := range want {
+		if have[k] {
+			return true
 		}
 	}
 	return false
 }
 
-func validateStoreSort(q db.Query) (sortKey string, numeric bool, err error) {
+func validateStoreSort(q db.Query) (sortKey string, err error) {
 	sortKey = q.Sort
+	numeric := false
 	switch sortKey {
 	case "", "name":
-		sortKey, numeric = "name", false
-	case "version", "releasedAt":
-		numeric = false
-	case "status", "size":
+		sortKey = "name"
+	case "relevance":
+		if strings.TrimSpace(q.Search) == "" {
+			sortKey = "name"
+		}
+	case "releasedAt":
+	case "size":
 		numeric = true
 	default:
-		return "", false, fault.InvalidRequest
+		return "", fault.InvalidRequest
 	}
 	if after := q.Page.After; after != nil {
 		_, isNum := after.Value.(float64)
 		text, isText := after.Value.(string)
 		if after.Id == "" || !wire.Text(after.Id, wire.MaxBundleIdLength) || numeric != isNum || (!numeric && (!isText || !wire.Text(text, maxCursorTextLength))) {
-			return "", false, fault.InvalidRequest
+			return "", fault.InvalidRequest
 		}
 	}
-	return sortKey, numeric, nil
+	return sortKey, nil
 }
 
 func storeSortValue(r storeRow, sortKey string) (text string, num float64) {
 	switch sortKey {
-	case "status":
-		if r.inLibrary {
-			return "", 1
-		}
-		return "", 0
 	case "size":
-		return "", float64(r.latest.File.Size)
-	case "version":
-		return strings.ToLower(r.latest.Version), 0
+		return "", float64(r.entry.latest.ver.File.Size)
 	case "releasedAt":
-		return r.latest.ReleasedAt, 0
+		return r.entry.latest.ver.ReleasedAt, 0
+	case "relevance":
+		return fmt.Sprintf("%02d:%s", r.rank, r.entry.nameKey), 0
 	default:
-		return strings.ToLower(r.app.Name), 0
+		return r.entry.nameKey, 0
 	}
 }
 
-func compareStoreRows(a, b storeRow, sortKey string) int {
+func compareCatalogRows(a, b storeRow, sortKey string, desc bool) int {
 	aText, aNum := storeSortValue(a, sortKey)
 	bText, bNum := storeSortValue(b, sortKey)
-	var c int
-	if sortKey == "status" || sortKey == "size" {
-		c = cmp.Compare(aNum, bNum)
-	} else {
-		c = cmp.Compare(aText, bText)
-	}
-	if c != 0 {
-		return c
-	}
-	return cmp.Compare(a.app.BundleId, b.app.BundleId)
+	return compareKeyValues(aText, aNum, a.entry.id, bText, bNum, b.entry.id, sortKey, desc)
 }
 
-func filterAfterCursor(rows []storeRow, sortKey string, numeric, desc bool, after paging.Key) []storeRow {
+func compareKeyValues(aText string, aNum float64, aId, bText string, bNum float64, bId, sortKey string, desc bool) int {
+	switch sortKey {
+	case "releasedAt":
+		aHas := aText != ""
+		bHas := bText != ""
+		if aHas != bHas {
+			if aHas {
+				return -1
+			}
+			return 1
+		}
+		if c := cmp.Compare(aText, bText); c != 0 {
+			if desc {
+				return -c
+			}
+			return c
+		}
+	case "size":
+		if c := cmp.Compare(aNum, bNum); c != 0 {
+			if desc {
+				return -c
+			}
+			return c
+		}
+	default:
+		if c := cmp.Compare(aText, bText); c != 0 {
+			if desc {
+				return -c
+			}
+			return c
+		}
+	}
+	c := cmp.Compare(aId, bId)
+	if desc {
+		return -c
+	}
+	return c
+}
+
+func filterAfterCursor(rows []storeRow, sortKey string, desc, back bool, after paging.Key) []storeRow {
 	afterNum, _ := after.Value.(float64)
 	afterText, _ := after.Value.(string)
 	out := make([]storeRow, 0, len(rows))
 	for _, r := range rows {
 		rText, rNum := storeSortValue(r, sortKey)
-		var c int
-		if numeric {
-			c = cmp.Compare(rNum, afterNum)
-		} else {
-			c = cmp.Compare(rText, afterText)
+		c := compareKeyValues(rText, rNum, r.entry.id, afterText, afterNum, after.Id, sortKey, desc)
+		if back {
+			c = -c
 		}
-		if c == 0 {
-			c = cmp.Compare(r.app.BundleId, after.Id)
-		}
-		if (desc && c < 0) || (!desc && c > 0) {
+		if c > 0 {
 			out = append(out, r)
 		}
 	}
@@ -526,35 +897,49 @@ func filterAfterCursor(rows []storeRow, sortKey string, numeric, desc bool, afte
 }
 
 func buildCatalogItem(storeId string, r storeRow, sortKey string) wire.StoreCatalogItem {
+	ce := r.entry
 	var cursorVal any
-	if sortKey == "status" || sortKey == "size" {
+	if sortKey == "size" {
 		_, num := storeSortValue(r, sortKey)
 		cursorVal = num
 	} else {
 		text, _ := storeSortValue(r, sortKey)
 		cursorVal = text
 	}
-	var appIdStr string
-	if r.app.AppId > 0 {
-		appIdStr = strconv.FormatUint(r.app.AppId, 10)
-	}
 	return wire.StoreCatalogItem{
-		Cursor:       paging.Token(paging.Key{Id: r.app.BundleId, Value: cursorVal}),
-		Id:           r.app.BundleId,
-		BundleId:     r.app.BundleId,
-		AppId:        appIdStr,
-		Name:         r.app.Name,
-		ArtistName:   r.app.ArtistName,
-		Icon:         storeIconUrl(storeId, r.app.Icon),
-		Tags:         r.tags,
-		Version:      r.latest.Version,
-		Build:        r.latest.Build,
-		MinimumOs:    r.latest.MinOs,
-		ReleasedAt:   r.latest.ReleasedAt,
-		Size:         int64(r.latest.File.Size),
-		VersionCount: len(r.app.Versions),
+		Cursor:       paging.Token(paging.Key{Id: ce.id, Value: cursorVal}),
+		Id:           ce.id,
+		ProductId:    ce.productId,
+		BundleId:     ce.latest.bundle.Id,
+		AppId:        formatUintPositive(ce.latest.bundle.AppStoreId),
+		Name:         ce.name,
+		ArtistName:   ce.latest.bundle.DeveloperName,
+		Icon:         storeIconUrl(storeId, ce.icon),
+		Country:      ce.country,
+		Categories:   ce.categories,
+		Tags:         ce.tags,
+		Version:      ce.latest.ver.Version,
+		Build:        ce.latest.ver.Build,
+		MinimumOs:    ce.latest.ver.MinOs,
+		ReleasedAt:   ce.latest.ver.ReleasedAt,
+		Size:         int64(ce.latest.ver.File.Size),
+		VersionCount: len(ce.versions),
 		InLibrary:    r.inLibrary,
 	}
+}
+
+func formatUintPositive(v uint64) string {
+	if v == 0 {
+		return ""
+	}
+	return strconv.FormatUint(v, 10)
+}
+
+func formatDeveloperUrl(devId uint64) string {
+	if devId == 0 || devId > math.MaxInt64 {
+		return ""
+	}
+	return ipa.DeveloperUrl(int64(devId))
 }
 
 func storeIconUrl(storeId, icon string) string {

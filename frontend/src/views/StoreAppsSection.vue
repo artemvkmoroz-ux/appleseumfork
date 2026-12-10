@@ -1,496 +1,323 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { PageDirection } from '../api/pagination.ts'
-import { storeIconUrl } from '../api/storeAdmin.ts'
-import { tagColorClass } from '../api/tagColors.ts'
-import type { App, StoreAppUpdateRequest, StoreOverview, Tag } from '../api/types.ts'
-import { usePageSizing } from '../composables/usePageSizing.ts'
-import { purchaseDate } from '../i18n/format.ts'
-import { t } from '../i18n/index.ts'
-import DataTable from '../components/DataTable.vue'
-import Icon from '../components/Icon.vue'
-import ListMenu from '../components/ListMenu.vue'
-import MenuButton from '../components/MenuButton.vue'
-import Modal from '../components/Modal.vue'
-import TableRow from '../components/TableRow.vue'
-import TableToolbar from '../components/TableToolbar.vue'
+import { matchesSearch, type SearchQuery } from '../api/searchNorm.ts'
+import { sameStringSet, sortTagsByWeight } from '../api/storeDomain.ts'
+import { compareIsoTimestamps, compareVersionStrings } from '../api/storeSort.ts'
+import type { Bundle, Tag } from '../api/types.ts'
+import { formatCountry, formatVersionBuild, purchaseDate } from '../i18n/format.ts'
+import { allLocalizedValues, localizedText, t } from '../i18n/index.ts'
+import StoreEntityIcon from '../components/StoreEntityIcon.vue'
+import StoreTagList from '../components/StoreTagList.vue'
 import type { TableColumn } from '../components/table.ts'
+import { useStoreAdminContext } from './storeAdminContext.ts'
 import StoreAppVersionsDialog from './StoreAppVersionsDialog.vue'
+import StoreCrudSection from './StoreCrudSection.vue'
 import StoreTagPickerDialog from './StoreTagPickerDialog.vue'
 
-const props = defineProps<{
-  owner: string
-  repo: string
-  apps: App[]
+interface BundleRow {
+  bundle: Bundle
+  productName: string
   tags: Tag[]
-  tagById: Map<string, Tag>
-  appsByTagId: Map<string, App[]>
-  draftPathSet: Set<string>
-  syncedAt: string
-  hasToken: boolean
-  busy: boolean
-  removeVersion: (bundleId: string, cdHash: string) => Promise<StoreOverview | null>
-  updateApp: (bundleId: string, req: StoreAppUpdateRequest) => Promise<StoreOverview | null>
-}>()
+  tagsSortKey: string
+  tagsAriaLabel: string
+  latestVersion: string
+  latestReleasedAt: string
+  hasDraft: boolean
+  mobileSummary: string
+  searchTerms: string[]
+}
+
 defineEmits<{ addIpa: [] }>()
 
-const query = ref('')
-const sort = ref('name')
-const direction = ref<'asc' | 'desc'>('asc')
-const pageIndex = ref(0)
-const selected = ref(new Set<string>())
-const menu = ref(false)
+const store = useStoreAdminContext()
+const owner = computed(() => store.selectedRepo.value?.owner ?? '')
+const repo = computed(() => store.selectedRepo.value?.repo ?? '')
+
 const versionsBundleId = ref('')
 const tagPickerBundleId = ref('')
-const { limit, choosePageSize } = usePageSizing(() => 'storeApps')
 
 const columns = computed<TableColumn[]>(() => [
-  { key: 'name', label: t.value.storeColApp, class: 'apps-col-app' },
+  { key: 'name', label: t.value.storeColBundle, class: 'apps-col-app' },
+  { key: 'product', label: t.value.storeColProduct, class: 'apps-col-product' },
   { key: 'tags', label: t.value.storeColTags, class: 'apps-col-tags' },
   { key: 'versions', label: t.value.storeColVersion, class: 'apps-col-versions' },
   { key: 'status', label: t.value.storeColStatus, class: 'apps-col-status' },
 ])
 
-function hasDraftVersion(app: App) {
-  return app.versions.some((ver) => props.draftPathSet.has(ver.file.path))
-}
-
-function appTags(app: App): Tag[] {
-  const out: Tag[] = []
-  for (const tid of app.tags ?? []) {
-    const tag = props.tagById.get(tid)
-    if (tag) out.push(tag)
-  }
-  return out
-}
-
-function appTagsSortKey(app: App): string {
-  return appTags(app)
-    .map((tag) => tag.name)
-    .join(', ')
-}
-
-function appTagsAriaLabel(app: App): string {
-  const list = appTags(app)
-  return `${t.value.storeColTags}: ${list.length ? list.map((tag) => tag.name).join(', ') : t.value.storeTagEmptyCell}`
-}
-
-function latestVersionLabel(app: App) {
-  const latest = app.versions[0]
-  if (!latest) return t.value.noValue
-  return latest.build && latest.build !== latest.version
-    ? `${latest.version} (${latest.build})`
-    : latest.version
-}
-
-function latestReleasedAt(app: App): string {
-  return app.versions[0]?.releasedAt ?? ''
-}
-
-function canPickTags(app: App): boolean {
-  return props.tags.length > 0 || (app.tags?.length ?? 0) > 0
-}
-
-const versionsApp = computed(() =>
-  versionsBundleId.value
-    ? (props.apps.find((app) => app.bundleId === versionsBundleId.value) ?? null)
-    : null,
-)
-const tagPickerApp = computed(() =>
-  tagPickerBundleId.value
-    ? (props.apps.find((app) => app.bundleId === tagPickerBundleId.value) ?? null)
-    : null,
-)
-
-const filtered = computed(() => {
-  const needle = query.value.trim().toLowerCase()
-  if (!needle) return props.apps
-  return props.apps.filter((app) => {
-    const attached = appTags(app)
-    const released = latestReleasedAt(app)
-    return [
-      app.name,
-      app.bundleId,
-      app.artistName,
-      app.appId ? String(app.appId) : '',
-      released ? purchaseDate(released) : '',
-      ...(app.aliases ?? []),
-      ...attached.flatMap((tag) => [tag.name, ...(tag.aliases ?? [])]),
+const rows = computed<BundleRow[]>(() =>
+  store.bundles.value.map((bundle) => {
+    const prodName = bundle.productId
+      ? (store.productById.value.get(bundle.productId)?.name ?? '')
+      : ''
+    const attachedCats = (bundle.categories ?? [])
+      .map((cid) => store.categoryById.value.get(cid))
+      .filter((c): c is NonNullable<typeof c> => Boolean(c))
+    const attachedTags = sortTagsByWeight(
+      (bundle.tags ?? [])
+        .map((tid) => store.tagById.value.get(tid))
+        .filter((tg): tg is Tag => Boolean(tg)),
+      (tag) => localizedText(tag.name),
+    )
+    const latest = bundle.versions[0]
+    const latestVersion = latest
+      ? formatVersionBuild(latest.version, latest.build)
+      : t.value.noValue
+    const latestReleasedAt = latest?.releasedAt ?? ''
+    const hasDraft = bundle.versions.some((ver) => store.draftPathSet.value.has(ver.file.path))
+    const versionPart =
+      bundle.versions.length > 1
+        ? `${latestVersion} (${t.value.andMore(bundle.versions.length - 1)})`
+        : latestVersion
+    const mobileSummary = [
+      latestReleasedAt ? purchaseDate(latestReleasedAt) : '',
+      versionPart,
+      hasDraft ? t.value.storeBadgeDraft : t.value.storeBadgePublished,
     ]
-      .join(' ')
-      .toLowerCase()
-      .includes(needle)
-  })
-})
-
-const sorted = computed(() => {
-  const dir = direction.value === 'asc' ? 1 : -1
-  return [...filtered.value].sort((a, b) => {
-    let cmp = 0
-    if (sort.value === 'tags') cmp = appTagsSortKey(a).localeCompare(appTagsSortKey(b))
-    else if (sort.value === 'versions') cmp = a.versions.length - b.versions.length
-    else if (sort.value === 'status') cmp = Number(hasDraftVersion(b)) - Number(hasDraftVersion(a))
-    else cmp = a.name.localeCompare(b.name)
-    return (cmp || a.bundleId.localeCompare(b.bundleId)) * dir
-  })
-})
-
-const pageCount = computed(() => Math.max(1, Math.ceil(sorted.value.length / limit.value)))
-const pageRows = computed(() => {
-  const start = pageIndex.value * limit.value
-  return sorted.value.slice(start, start + limit.value)
-})
-
-const allFilteredSelected = computed(
-  () =>
-    filtered.value.length > 0 && filtered.value.every((app) => selected.value.has(app.bundleId)),
+      .filter(Boolean)
+      .join('; ')
+    return {
+      bundle,
+      productName: prodName,
+      tags: attachedTags,
+      tagsSortKey: attachedTags.map((tg) => localizedText(tg.name)).join(', '),
+      tagsAriaLabel: `${t.value.storeColTags}: ${
+        attachedTags.length
+          ? attachedTags.map((tg) => localizedText(tg.name)).join(', ')
+          : t.value.storeTagEmptyCell
+      }`,
+      latestVersion,
+      latestReleasedAt,
+      hasDraft,
+      mobileSummary,
+      searchTerms: [
+        bundle.name,
+        bundle.id,
+        bundle.developerName,
+        bundle.appStoreId ? String(bundle.appStoreId) : '',
+        prodName,
+        bundle.country ?? '',
+        bundle.country ? formatCountry(bundle.country) : '',
+        latestReleasedAt ? purchaseDate(latestReleasedAt) : '',
+        ...(bundle.aliases ?? []),
+        ...attachedCats.flatMap((cat) => [...allLocalizedValues(cat.name), cat.id]),
+        ...attachedTags.flatMap((tag) => [...allLocalizedValues(tag.name), ...(tag.aliases ?? [])]),
+      ],
+    }
+  }),
 )
-const someFilteredSelected = computed(() => selected.value.size > 0 && !allFilteredSelected.value)
 
-watch(pageCount, () => {
-  if (pageIndex.value >= pageCount.value) pageIndex.value = pageCount.value - 1
+const emptyText = computed(() => {
+  const ov = store.overview.value
+  if (ov?.syncedAt) return t.value.storeEmptyApps
+  return `${t.value.storeEmptyApps} ${ov?.hasToken ? t.value.storeSyncHint : t.value.storeNeedTokenHint}`
 })
 
-watch(query, () => {
-  pageIndex.value = 0
-})
+const versionsBundle = computed(() =>
+  versionsBundleId.value ? (store.bundleById.value.get(versionsBundleId.value) ?? null) : null,
+)
+const tagPickerBundle = computed(() =>
+  tagPickerBundleId.value ? (store.bundleById.value.get(tagPickerBundleId.value) ?? null) : null,
+)
 
 watch(
-  () => props.apps,
-  (list) => {
-    const valid = new Set(list.map((app) => app.bundleId))
-    const next = new Set([...selected.value].filter((id) => valid.has(id)))
-    if (next.size !== selected.value.size) selected.value = next
+  () => store.bundleById.value,
+  (valid) => {
     if (versionsBundleId.value && !valid.has(versionsBundleId.value)) versionsBundleId.value = ''
     if (tagPickerBundleId.value && !valid.has(tagPickerBundleId.value)) tagPickerBundleId.value = ''
   },
 )
 
-function changeSort(key: string) {
-  direction.value = sort.value === key && direction.value === 'asc' ? 'desc' : 'asc'
-  sort.value = key
-  pageIndex.value = 0
+function filterRow(row: BundleRow, q: SearchQuery): boolean {
+  return matchesSearch(row.searchTerms, q)
 }
 
-function toggle(bundleId: string) {
-  if (props.busy) return
-  const next = new Set(selected.value)
-  if (next.has(bundleId)) next.delete(bundleId)
-  else next.add(bundleId)
-  selected.value = next
+function sortRow(a: BundleRow, b: BundleRow, sortKey: string, dir: 1 | -1): number {
+  if (sortKey === 'versions') {
+    return (
+      compareIsoTimestamps(a.latestReleasedAt, b.latestReleasedAt, dir) ||
+      compareVersionStrings(a.latestVersion, b.latestVersion) * dir ||
+      a.bundle.id.localeCompare(b.bundle.id) * dir
+    )
+  }
+  let cmp = 0
+  if (sortKey === 'product') cmp = a.productName.localeCompare(b.productName)
+  else if (sortKey === 'tags') cmp = a.tagsSortKey.localeCompare(b.tagsSortKey)
+  else if (sortKey === 'status') cmp = Number(b.hasDraft) - Number(a.hasDraft)
+  else cmp = a.bundle.name.localeCompare(b.bundle.name)
+  return (cmp || a.bundle.id.localeCompare(b.bundle.id)) * dir
 }
 
-function selectAll() {
-  selected.value = new Set(filtered.value.map((app) => app.bundleId))
-  menu.value = false
-}
-
-function clearSelection() {
-  selected.value = new Set()
-  menu.value = false
-}
-
-function toggleAll() {
-  if (props.busy) return
-  if (selected.value.size > 0) clearSelection()
-  else selectAll()
-}
-
-function navigate(dir: PageDirection) {
-  if (dir === 'previous' && pageIndex.value > 0) pageIndex.value -= 1
-  if (dir === 'next' && pageIndex.value + 1 < pageCount.value) pageIndex.value += 1
-}
-
-function changePageSize(size: number) {
-  choosePageSize(size)
-  pageIndex.value = 0
-}
-
-function openVersions(bundleId: string) {
-  menu.value = false
-  versionsBundleId.value = bundleId
-}
-
-function openSelectedVersions() {
-  if (selected.value.size !== 1) return
-  const [bundleId] = [...selected.value]
-  if (bundleId) openVersions(bundleId)
-}
-
-function openTagPicker(bundleId: string) {
-  menu.value = false
-  tagPickerBundleId.value = bundleId
+function canPickTags(bundle: Bundle): boolean {
+  return store.tags.value.length > 0 || (bundle.tags?.length ?? 0) > 0
 }
 
 async function applyTags(nextTagIds: string[]) {
-  const app = tagPickerApp.value
+  const bundle = tagPickerBundle.value
   tagPickerBundleId.value = ''
-  if (!app || props.busy) return
-  const current = app.tags ?? []
-  if (
-    current.length === nextTagIds.length &&
-    current.every((id, index) => id === nextTagIds[index])
-  ) {
-    return
-  }
-  await props.updateApp(app.bundleId, {
-    name: '',
+  if (!bundle || store.busy.value) return
+  if (sameStringSet(bundle.tags ?? [], nextTagIds)) return
+  await store.updateBundle(bundle.id, {
+    productId: bundle.productId ?? '',
+    name: bundle.name,
+    country: bundle.country ?? '',
+    categories: bundle.categories ?? [],
     tags: nextTagIds,
-    aliases: app.aliases ?? [],
+    aliases: bundle.aliases ?? [],
   })
 }
 </script>
 
 <template>
-  <section class="panel store-apps-panel">
-    <DataTable
-      :columns="columns"
-      :sort="sort"
-      :direction="direction"
-      :selection="{
-        checked: allFilteredSelected,
-        partial: someFilteredSelected,
-        disabled: busy || !filtered.length,
-      }"
-      :pagination="{
-        size: limit,
-        total: filtered.length,
-        previous: pageIndex > 0,
-        next: pageIndex + 1 < pageCount,
-        disabled: busy,
-      }"
-      :empty="!filtered.length"
-      :empty-text="
-        query.trim()
-          ? t.emptySearch
-          : syncedAt
-            ? t.storeEmptyApps
-            : `${t.storeEmptyApps} ${hasToken ? t.storeSyncHint : t.storeNeedTokenHint}`
-      "
-      @sort="changeSort"
-      @toggle-all="toggleAll"
-      @page-size="changePageSize"
-      @navigate="navigate"
-    >
-      <template #toolbar>
-        <TableToolbar
-          v-model:query="query"
-          :search-label="t.storeAppsSearch"
-          menu
-          mobile-menu
-          @menu="menu = true"
-        >
-          <button
-            type="button"
-            class="primary"
-            :disabled="busy"
-            :aria-label="t.storeAddIpaButton"
-            :title="t.storeAddIpaButton"
-            @click="$emit('addIpa')"
-          >
-            <Icon name="plus" :size="18" />
-            <span>{{ t.storeAddIpaButton }}</span>
-          </button>
-          <button
-            type="button"
-            class="desktop-only"
-            :disabled="busy || selected.size !== 1"
-            :aria-label="t.details"
-            :title="t.details"
-            @click="openSelectedVersions"
-          >
-            <Icon name="eye" :size="18" />
-            <span>{{ t.details }}</span>
-          </button>
-        </TableToolbar>
-      </template>
-
-      <TableRow
-        v-for="app in pageRows"
-        :key="app.bundleId"
-        selection
-        selectable
-        activatable
-        :selected="selected.has(app.bundleId)"
-        :disabled="busy"
-        :label="app.name"
-        @toggle="toggle(app.bundleId)"
-        @activate="openVersions(app.bundleId)"
-      >
-        <td class="app-cell apps-col-app">
-          <div class="app-summary">
-            <img
-              v-if="app.icon"
-              :src="storeIconUrl(owner, repo, app.icon)"
-              alt=""
-              width="40"
-              height="40"
-              class="app-icon-md"
-            />
-            <div v-else class="app-icon-placeholder">
-              <Icon name="app" :size="20" />
-            </div>
-            <div class="apps-title-stack">
-              <strong>{{ app.name }}</strong>
-              <span class="app-meta mono">{{ app.bundleId }}</span>
-              <span class="mobile-only app-meta">
-                {{ latestVersionLabel(app) }}
-                <template v-if="app.versions.length > 1">
-                  ({{ t.storeMoreVersions(app.versions.length - 1) }})
-                </template>
-                <template v-if="latestReleasedAt(app)">
-                  , {{ purchaseDate(latestReleasedAt(app)) }}
-                </template>
-                , {{ hasDraftVersion(app) ? t.storeBadgeDraft : t.storeBadgePublished }}
-              </span>
-              <div class="mobile-only apps-mobile-badges">
-                <button
-                  type="button"
-                  class="apps-tags-button"
-                  :disabled="busy || !canPickTags(app)"
-                  :aria-label="appTagsAriaLabel(app)"
-                  @click.stop="openTagPicker(app.bundleId)"
-                >
-                  <span v-if="appTags(app).length" class="store-tag-list">
-                    <span
-                      v-for="tag in appTags(app)"
-                      :key="tag.id"
-                      class="badge store-tag-badge"
-                      :class="tagColorClass(tag.color)"
-                    >
-                      {{ tag.name }}
-                    </span>
-                  </span>
-                  <span v-else class="badge">{{ t.storeTagEmptyCell }}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </td>
-        <td class="detail-cell apps-col-tags">
-          <button
-            type="button"
-            class="apps-tags-button"
-            :disabled="busy || !canPickTags(app)"
-            :aria-label="appTagsAriaLabel(app)"
-            @click.stop="openTagPicker(app.bundleId)"
-          >
-            <span v-if="appTags(app).length" class="store-tag-list">
-              <span
-                v-for="tag in appTags(app)"
-                :key="tag.id"
-                class="badge store-tag-badge"
-                :class="tagColorClass(tag.color)"
+  <StoreCrudSection
+    panel-class="store-apps-panel"
+    :items="rows"
+    :get-id="(row) => row.bundle.id"
+    :get-row-label="(row) => row.bundle.name"
+    :columns="columns"
+    page-size-key="storeApps"
+    :search-label="t.storeBundlesSearch"
+    :empty-text="emptyText"
+    :filter="filterRow"
+    :sort-by="sortRow"
+    :busy="store.busy.value"
+    :create-label="t.storeAddIpaButton"
+    :delete-label="t.storeDeleteBundle"
+    :delete-title="(count) => t.storeDeleteBundlesConfirmTitle(count)"
+    :delete-one="async (id) => Boolean(await store.deleteBundle(id))"
+    @create="$emit('addIpa')"
+    @edit="versionsBundleId = $event"
+  >
+    <template #row="{ item: row }">
+      <td class="app-cell apps-col-app">
+        <div class="app-summary">
+          <StoreEntityIcon :owner="owner" :repo="repo" :icon="row.bundle.icon" size="md" />
+          <div class="apps-title-stack">
+            <strong>{{ row.bundle.name }}</strong>
+            <span class="app-meta mono">{{ row.bundle.id }}</span>
+            <span v-if="row.bundle.country" class="app-meta">
+              {{ formatCountry(row.bundle.country) }}
+            </span>
+            <span v-if="row.productName" class="mobile-only app-meta">
+              {{ row.productName }}
+            </span>
+            <span class="mobile-only app-meta">{{ row.mobileSummary }}</span>
+            <div class="mobile-only apps-mobile-badges">
+              <button
+                type="button"
+                class="apps-tags-button"
+                :disabled="store.busy.value || !canPickTags(row.bundle)"
+                :aria-label="row.tagsAriaLabel"
+                @click.stop="tagPickerBundleId = row.bundle.id"
               >
-                {{ tag.name }}
-              </span>
-            </span>
-            <span v-else class="badge">{{ t.storeTagEmptyCell }}</span>
-          </button>
-        </td>
-        <td class="detail-cell apps-col-versions">
-          <div class="version-stack">
-            <div class="versions-cell">
-              <span>{{ latestVersionLabel(app) }}</span>
-              <span v-if="app.versions.length > 1" class="badge">
-                {{ t.storeMoreVersions(app.versions.length - 1) }}
-              </span>
+                <StoreTagList v-if="row.tags.length" :tags="row.tags" />
+                <span v-else class="badge">{{ t.storeTagEmptyCell }}</span>
+              </button>
             </div>
-            <span v-if="latestReleasedAt(app)" class="app-meta">
-              {{ purchaseDate(latestReleasedAt(app)) }}
+          </div>
+        </div>
+      </td>
+      <td class="detail-cell apps-col-product">
+        <span v-if="row.productName">{{ row.productName }}</span>
+        <span v-else class="muted">{{ t.noValue }}</span>
+      </td>
+      <td class="detail-cell apps-col-tags">
+        <button
+          type="button"
+          class="apps-tags-button"
+          :disabled="store.busy.value || !canPickTags(row.bundle)"
+          :aria-label="row.tagsAriaLabel"
+          @click.stop="tagPickerBundleId = row.bundle.id"
+        >
+          <StoreTagList v-if="row.tags.length" :tags="row.tags" />
+          <span v-else class="badge">{{ t.storeTagEmptyCell }}</span>
+        </button>
+      </td>
+      <td class="detail-cell apps-col-versions">
+        <div class="version-stack">
+          <div class="versions-cell">
+            <span class="version-primary">
+              {{ row.latestReleasedAt ? purchaseDate(row.latestReleasedAt) : row.latestVersion }}
+            </span>
+            <span v-if="row.bundle.versions.length > 1" class="badge">
+              {{ t.andMore(row.bundle.versions.length - 1) }}
             </span>
           </div>
-        </td>
-        <td class="detail-cell apps-col-status">
-          <span class="badge" :class="hasDraftVersion(app) ? 'warning' : ''">
-            {{ hasDraftVersion(app) ? t.storeBadgeDraft : t.storeBadgePublished }}
+          <span v-if="row.latestReleasedAt" class="app-meta">
+            {{ row.latestVersion }}
           </span>
-        </td>
-      </TableRow>
-    </DataTable>
+        </div>
+      </td>
+      <td class="detail-cell apps-col-status">
+        <span class="badge" :class="row.hasDraft ? 'warning' : ''">
+          {{ row.hasDraft ? t.storeBadgeDraft : t.storeBadgePublished }}
+        </span>
+      </td>
+    </template>
 
-    <Modal v-if="menu" :title="t.more" @close="menu = false">
-      <ListMenu
-        :columns="columns"
-        :sort="sort"
-        :direction="direction"
-        error=""
-        :busy="busy"
-        :searching="!!query.trim()"
-        :rows="filtered.length"
-        :selected="selected.size"
-        @sort="changeSort"
-        @select-all="selectAll"
-        @clear="clearSelection"
-      >
-        <MenuButton
-          icon="eye"
-          class="mobile-only"
-          :disabled="busy || selected.size !== 1"
-          @click="openSelectedVersions"
-        >
-          {{ t.details }}
-        </MenuButton>
-      </ListMenu>
-    </Modal>
+    <template #dialogs>
+      <StoreAppVersionsDialog
+        v-if="versionsBundle"
+        :bundle="versionsBundle"
+        @close="versionsBundleId = ''"
+      />
+      <StoreTagPickerDialog
+        v-if="tagPickerBundle"
+        :selected-ids="tagPickerBundle.tags ?? []"
+        @close="tagPickerBundleId = ''"
+        @confirm="applyTags"
+      />
+    </template>
 
-    <StoreAppVersionsDialog
-      v-if="versionsApp"
-      :owner="owner"
-      :repo="repo"
-      :app="versionsApp"
-      :tags="appTags(versionsApp)"
-      :can-pick-tags="canPickTags(versionsApp)"
-      :draft-path-set="draftPathSet"
-      :busy="busy"
-      :remove-version="removeVersion"
-      :update-app="updateApp"
-      @close="versionsBundleId = ''"
-      @pick-tags="versionsApp && openTagPicker(versionsApp.bundleId)"
-    />
-
-    <StoreTagPickerDialog
-      v-if="tagPickerApp"
-      :tags="tags"
-      :selected-ids="tagPickerApp.tags ?? []"
-      :apps-by-tag-id="appsByTagId"
-      @close="tagPickerBundleId = ''"
-      @confirm="applyTags"
-    />
-  </section>
+    <template #delete-confirm="{ ids }">
+      <p>
+        {{
+          t.storeDeleteBundlesConfirmText(
+            ids.reduce(
+              (sum, id) =>
+                sum +
+                (store.bundleById.value
+                  .get(id)
+                  ?.versions.filter((v) => store.draftPathSet.value.has(v.file.path)).length ?? 0),
+              0,
+            ),
+            ids.reduce(
+              (sum, id) =>
+                sum +
+                (store.bundleById.value
+                  .get(id)
+                  ?.versions.filter((v) => !store.draftPathSet.value.has(v.file.path)).length ?? 0),
+              0,
+            ),
+          )
+        }}
+      </p>
+      <p v-for="id in ids" :key="id">
+        <strong>{{ store.bundleById.value.get(id)?.name ?? id }}</strong>
+        <span class="mono">({{ id }})</span>
+        — {{ t.itemCount(store.bundleById.value.get(id)?.versions.length ?? 0) }}
+      </p>
+    </template>
+  </StoreCrudSection>
 </template>
 
 <style scoped>
-.store-apps-panel {
-  padding: var(--s4);
+.store-apps-panel :deep(th:nth-child(2)) {
+  width: auto;
 }
-.store-apps-panel :deep(th.apps-col-app) {
-  width: 38%;
-}
-.store-apps-panel :deep(th.apps-col-tags) {
-  width: 24%;
-}
-.store-apps-panel :deep(th.apps-col-versions) {
+.store-apps-panel :deep(th.apps-col-product) {
   width: 18%;
 }
+.store-apps-panel :deep(th.apps-col-tags) {
+  width: 18%;
+}
+.store-apps-panel :deep(th.apps-col-versions) {
+  width: 16%;
+}
 .store-apps-panel :deep(th.apps-col-status) {
-  width: 14%;
+  width: 124px;
 }
-.app-icon-md,
-.app-icon-placeholder {
-  width: 40px;
-  height: 40px;
-  border-radius: var(--r2);
-  flex-shrink: 0;
-}
-.app-icon-md {
-  object-fit: cover;
-}
-.app-icon-placeholder {
-  background: var(--soft);
-  color: var(--muted);
-  display: grid;
-  place-items: center;
+.apps-col-status .badge {
+  white-space: nowrap;
 }
 .apps-title-stack {
   display: flex;
@@ -503,6 +330,12 @@ async function applyTags(nextTagIds: string[]) {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--s2);
+}
+.version-primary {
+  color: var(--text);
+  font-weight: var(--medium);
+  font-size: var(--xs);
+  font-variant-numeric: tabular-nums;
 }
 .version-stack {
   display: flex;
@@ -526,10 +359,8 @@ async function applyTags(nextTagIds: string[]) {
 .apps-tags-button:not(:disabled):hover {
   border-color: var(--accent);
 }
-.mono {
-  font-family: ui-monospace, monospace;
-}
 @media (max-width: 600px) {
+  .apps-col-product,
   .apps-col-tags,
   .apps-col-versions,
   .apps-col-status {

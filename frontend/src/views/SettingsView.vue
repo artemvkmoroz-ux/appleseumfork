@@ -23,7 +23,6 @@ const choices = computed(() => ({
 }))
 const confirmations = computed(() => ({
   save: { title: t.value.deviceModelChange, action: t.value.deviceChange },
-  defaults: { title: t.value.deviceDefaults, action: t.value.deviceRestore },
   reset: { title: t.value.deviceNew, action: t.value.deviceCreate },
 }))
 
@@ -57,7 +56,7 @@ await device.load()
         v-if="device.profile && device.form"
         class="device-form"
         :aria-busy="device.saving"
-        @submit.prevent="device.requestUpdate('save')"
+        @submit.prevent="device.requestUpdate()"
       >
         <div class="device-section">
           <div class="device-fields">
@@ -95,6 +94,13 @@ await device.load()
             </div>
             <div class="profile-field">
               <dt>
+                {{ t.deviceName }}
+                <FieldHelp :label="t.deviceName" :text="t.deviceNameHelp" />
+              </dt>
+              <dd>{{ device.profile.machineName }}</dd>
+            </div>
+            <div class="profile-field">
+              <dt>
                 {{ t.deviceSoftware }}
                 <FieldHelp :label="t.deviceSoftware" :text="t.deviceSoftwareHelp" />
               </dt>
@@ -115,15 +121,6 @@ await device.load()
             </button>
             <button
               type="button"
-              :disabled="device.locked || device.saving || !device.defaultsChanged"
-              :aria-busy="device.savingAction === 'defaults'"
-              @click="device.requestUpdate('defaults')"
-            >
-              <span v-if="device.savingAction === 'defaults'" class="spinner"></span>
-              {{ t.deviceDefaults }}
-            </button>
-            <button
-              type="button"
               class="danger"
               :disabled="device.locked || device.saving"
               @click="device.confirm('reset')"
@@ -131,7 +128,6 @@ await device.load()
               {{ t.deviceNew }}
             </button>
           </div>
-          <p class="muted">{{ t.deviceDefaultsHint }}</p>
         </footer>
       </form>
       <p v-else-if="device.loading" role="status">
@@ -149,21 +145,10 @@ await device.load()
       @close="((device.confirming = ''), (errorCode = ''))"
       @confirm="device.confirming && device.update(device.confirming)"
     >
-      <template v-if="device.confirming === 'defaults'">
-        <p>{{ t.deviceDefaultsConfirm }}</p>
-        <ul v-if="device.defaultChanges.length">
-          <li v-for="change in device.defaultChanges" :key="change.key">
-            {{ change.label }}: {{ change.value }}
-          </li>
-        </ul>
-        <p v-if="device.defaultsReplaceIdentity">{{ t.deviceModelChangeConfirm }}</p>
-      </template>
-      <p v-else>
+      <p>
         {{ device.confirming === 'reset' ? t.deviceNewConfirm : t.deviceModelChangeConfirm }}
       </p>
-      <p
-        v-if="state.account && (device.confirming !== 'defaults' || device.defaultsReplaceIdentity)"
-      >
+      <p v-if="state.account">
         {{ t.deviceSessionsEnd }}
       </p>
     </ConfirmDialog>
@@ -232,18 +217,13 @@ await device.load()
 }
 @media (min-width: 960px) {
   .device-details {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.85fr) minmax(0, 1.25fr) minmax(0, 0.85fr);
   }
 }
 .device-footer {
   border-top: 1px solid var(--subtle-line);
   margin-top: var(--s4);
   padding-top: var(--s4);
-}
-.device-footer > p {
-  max-width: 65ch;
-  margin: var(--s3) auto 0;
-  text-align: center;
 }
 .device-actions {
   display: flex;

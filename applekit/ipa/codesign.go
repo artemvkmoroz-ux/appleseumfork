@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
+	"time"
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/fairplay"
 )
@@ -22,6 +23,10 @@ const (
 	CodeSignIntegrityExecutableMismatch CodeSignIntegrity = "executable_mismatch"
 	CodeSignIntegrityMetadataMismatch   CodeSignIntegrity = "metadata_mismatch"
 	CodeSignIntegrityMismatch           CodeSignIntegrity = "mismatch"
+
+	CodeSignInstallOk      CodeSignInstallability = "ok"
+	CodeSignInstallWarning CodeSignInstallability = "warning"
+	CodeSignInstallInvalid CodeSignInstallability = "invalid"
 )
 
 const (
@@ -54,6 +59,9 @@ type CodeSignStatus string
 // CodeSignIntegrity reports whether selective executable pages and special slots match CodeDirectory.
 type CodeSignIntegrity string
 
+// CodeSignInstallability summarizes whether a package's signature allows direct iOS installation.
+type CodeSignInstallability string
+
 // CodeSignDetails summarizes the main executable's code signature and encryption flags.
 type CodeSignDetails struct {
 	Status                 CodeSignStatus
@@ -65,8 +73,32 @@ type CodeSignDetails struct {
 	CdHash                 string
 	HasCodeResources       bool
 	HasProvisioningProfile bool
+	ProfileType            ProvisioningProfileType
+	ProfileDeviceCount     int
+	ProfileExpiresAt       string
+	ProfileExpired         bool
+	CertExpiresAt          string
+	CertExpired            bool
 	HasPreEncryptHashes    bool
 	CryptId                int
+}
+
+// Installability classifies whether the signature and provisioning profile allow direct installation.
+func (d CodeSignDetails) Installability() CodeSignInstallability {
+	if d.Integrity != CodeSignIntegrityNone && d.Integrity != CodeSignIntegrityValid {
+		return CodeSignInstallInvalid
+	}
+	switch d.Status {
+	case CodeSignAppleAppStore:
+		return CodeSignInstallOk
+	case CodeSignAppleDeveloper:
+		if !d.HasProvisioningProfile || d.ProfileType == ProfileAppStoreUpload || d.ProfileExpired || d.CertExpired {
+			return CodeSignInstallInvalid
+		}
+		return CodeSignInstallWarning
+	default:
+		return CodeSignInstallInvalid
+	}
 }
 
 type parsedCodeDirectory struct {
@@ -84,13 +116,28 @@ type parsedCodeDirectory struct {
 	hasPreEncryptHashes bool
 }
 
-func verifyCodeSignatureBlob(blob []byte, roots *x509.CertPool, hasCodeResources, hasProfile bool, layout machoLayout, sliceOffset uint64, sampled map[uint32][]byte, infoPlistRaw, codeResourcesRaw []byte) (CodeSignDetails, *machoVerifyProbe) {
+func applyProfileDetails(details *CodeSignDetails, profile parsedProfile, isAppStoreCert bool, now time.Time) {
+	if !profile.present {
+		return
+	}
+	details.HasProvisioningProfile = true
+	details.ProfileType = classifyProvisioningProfile(profile, isAppStoreCert)
+	details.ProfileDeviceCount = profile.deviceCount
+	if !profile.expiresAt.IsZero() {
+		exp := profile.expiresAt.UTC()
+		details.ProfileExpiresAt = exp.Format(time.RFC3339)
+		details.ProfileExpired = exp.Before(now)
+	}
+}
+
+func verifyCodeSignatureBlob(blob []byte, roots *x509.CertPool, hasCodeResources bool, profile parsedProfile, layout machoLayout, sliceOffset uint64, sampled map[uint32][]byte, infoPlistRaw, codeResourcesRaw []byte, now time.Time) (CodeSignDetails, *machoVerifyProbe) {
 	details := CodeSignDetails{
 		Status:                 CodeSignInvalid,
 		HasCodeResources:       hasCodeResources,
-		HasProvisioningProfile: hasProfile,
+		HasProvisioningProfile: profile.present,
 		CryptId:                layout.cryptId,
 	}
+	applyProfileDetails(&details, profile, false, now)
 	if len(blob) < 12 || binary.BigEndian.Uint32(blob[:4]) != csMagicSuperBlob {
 		return details, nil
 	}
@@ -152,6 +199,11 @@ func verifyCodeSignatureBlob(blob []byte, roots *x509.CertPool, hasCodeResources
 		cmsInfo, err := verifyCmsSignature(cms, primaryCd, altCd, roots)
 		details.Signer = cmsInfo.signer
 		details.Issuer = cmsInfo.issuer
+		if !cmsInfo.leafNotAfter.IsZero() {
+			exp := cmsInfo.leafNotAfter.UTC()
+			details.CertExpiresAt = exp.Format(time.RFC3339)
+			details.CertExpired = exp.Before(now)
+		}
 		if err != nil {
 			details.Status = CodeSignInvalid
 			return details, buildVerifyProbe(layout, sliceOffset, preCd, sampled)
@@ -172,13 +224,15 @@ func verifyCodeSignatureBlob(blob []byte, roots *x509.CertPool, hasCodeResources
 				}
 			}
 		}
+		appStoreLeaf := isAppStoreLeaf(cmsInfo.leaf)
 		if !cmsInfo.appleTrusted {
 			details.Status = CodeSignSelfSigned
-		} else if isAppStoreLeaf(cmsInfo.leaf) && !hasProfile {
+		} else if appStoreLeaf && !profile.present {
 			details.Status = CodeSignAppleAppStore
 		} else {
 			details.Status = CodeSignAppleDeveloper
 		}
+		applyProfileDetails(&details, profile, cmsInfo.appleTrusted && appStoreLeaf, now)
 	}
 
 	probe := buildVerifyProbe(layout, sliceOffset, preCd, sampled)

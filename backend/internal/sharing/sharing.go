@@ -127,13 +127,13 @@ func Start(ctx context.Context, s *db.Db, scope db.Scope, owner Owner, sessionId
 }
 
 // Manifest lists the share's apps with the paths of their files.
-func Manifest(ctx context.Context, s *db.Db, shareId string) ([]hosting.App, []Package, error) {
+func Manifest(ctx context.Context, s *db.Db, shareId string) ([]hosting.App, []db.HostedFile, []Package, error) {
 	files, err := s.HostedFiles(ctx, shareId)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(files) == 0 {
-		return nil, nil, fault.NotFound
+		return nil, nil, nil, fault.NotFound
 	}
 	apps := make([]hosting.App, len(files))
 	packages := make([]Package, len(files))
@@ -141,12 +141,12 @@ func Manifest(ctx context.Context, s *db.Db, shareId string) ([]hosting.App, []P
 		size := file.Size
 		sinfs, err := s.SharePackageSinfs(ctx, shareId, file.Id)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if len(sinfs) > 0 {
 			overlay, err := ipa.OpenSinfOverlay(s.PackagePath(file.Id), sinfs)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			size = overlay.Size()
 			overlay.Close()
@@ -154,10 +154,12 @@ func Manifest(ctx context.Context, s *db.Db, shareId string) ([]hosting.App, []P
 		packages[i] = Package{Id: file.Id, Size: size}
 		apps[i] = hosting.App{Metadata: ipa.Metadata{Bundle: file.Bundle, Version: file.Version, Name: file.Name}, Path: FilePath(shareId, file.Id)}
 	}
-	return apps, packages, nil
+	return apps, files, packages, nil
 }
 
 func FilePath(shareId, fileId string) string { return "/packages/" + shareId + "/" + fileId + ".ipa" }
+
+func IconPath(shareId, fileId string) string { return "/packages/" + shareId + "/" + fileId + ".png" }
 
 func ManifestPath(shareId string) string { return "/manifests/" + shareId + ".plist" }
 

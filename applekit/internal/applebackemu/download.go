@@ -1,7 +1,6 @@
 package applebackemu
 
 import (
-	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,7 +10,7 @@ import (
 )
 
 const (
-	assetAgent = "Configurator/2.18 (Macintosh; OS X 15.3.2; 24D81) AppleWebKit/0620.2.4.11.6"
+	assetAgent = "Configurator/2.21 Configurator/2.21 (Macintosh; OS X 26.5; 25F71) AppleWebKit/1624.2.5.11.4 AMS/1 (dt:1)"
 )
 
 // DownloadOptions specifies the expected dispatch identity and headers.
@@ -74,13 +73,25 @@ func DownloadProduct(options DownloadOptions, response Response) (Step, error) {
 			if kb == "" || (options.Keybag != "" && kb != options.Keybag) {
 				return fmt.Errorf("dispatch kbsync mismatch")
 			}
-			decoded, err := base64.StdEncoding.DecodeString(serial)
-			if err != nil || len(decoded) < 5 || (options.Serial != "" && serial != options.Serial) {
+			if !isValidSerial(serial) || (options.Serial != "" && serial != options.Serial) {
 				return fmt.Errorf("dispatch serial mismatch")
 			}
 			return nil
 		},
 	}, nil
+}
+
+func isValidSerial(serial string) bool {
+	if len(serial) != 10 {
+		return false
+	}
+	for i := range len(serial) {
+		c := serial[i]
+		if c == 'I' || c == 'O' || !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	return true
 }
 
 // DownloadAsset checks an asset GET or redirect.

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -50,9 +49,17 @@ type Service struct {
 	now       func() time.Time
 	inspectFn InspectIpaFunc
 
-	mu    sync.Mutex
-	locks map[string]*repoMutex
-	dbs   map[string]*db.StoreAdminDb
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu         sync.Mutex
+	closed     bool
+	locks      map[string]*repoMutex
+	dbs        map[string]*db.StoreAdminDb
+	pushes     map[string]*pushJob
+	defSnapRev string
+	defSnapIdx *storeindex.Index
 }
 
 // New creates a store administration service and ensures the default store workspace exists.
@@ -73,6 +80,7 @@ func New(cfg Config) (*Service, error) {
 	if inspectFn == nil {
 		inspectFn = defInspectIpa
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		cfg:       cfg,
 		localKey:  bytes.Clone(cfg.LocalKey),
@@ -81,18 +89,35 @@ func New(cfg Config) (*Service, error) {
 		gh:        newGithubClient(cfg.ApiBaseUrl, cfg.HttpClient),
 		now:       now,
 		inspectFn: inspectFn,
+		ctx:       ctx,
+		cancel:    cancel,
 		locks:     make(map[string]*repoMutex),
 		dbs:       make(map[string]*db.StoreAdminDb),
+		pushes:    make(map[string]*pushJob),
 	}
 	if _, err := s.openCreateDb(defOwner, defRepo); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
+	clearStagedIpas(s.UploadsDir())
 	return s, nil
 }
 
-// Close closes all open store databases and wipes the in-memory encryption key copy.
+// BeginShutdown stops accepting new background pushes and cancels any active push jobs.
+func (s *Service) BeginShutdown() {
+	s.mu.Lock()
+	s.closed = true
+	cancel := s.cancel
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// Close cancels active background pushes, waits for them to finish, closes all open store databases, and wipes the in-memory encryption key copy.
 func (s *Service) Close() error {
+	s.BeginShutdown()
+	s.wg.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var errs []error
@@ -164,8 +189,11 @@ func (s *Service) AddStore(ctx context.Context, owner, repo string) (wire.StoreO
 		rawlog.Log("store-admin add store error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
-	lk := s.repoLock(owner + "/" + repo)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(owner + "/" + repo)
+	if err != nil {
+		rawlog.Log("store-admin add store error=%s", faultOrError(err))
+		return wire.StoreOverview{}, err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -189,8 +217,11 @@ func (s *Service) RemoveStore(owner, repo string) error {
 		return err
 	}
 	slug := owner + "/" + repo
-	lk := s.repoLock(slug)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(slug)
+	if err != nil {
+		rawlog.Log("store-admin remove store error=%s", faultOrError(err))
+		return err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -200,12 +231,24 @@ func (s *Service) RemoveStore(owner, repo string) error {
 		_ = conn.Close()
 		delete(s.dbs, slug)
 	}
-	delete(s.locks, slug)
+	if slug == s.defOwner+"/"+s.defRepo {
+		s.defSnapRev = ""
+		s.defSnapIdx = nil
+	}
 	s.mu.Unlock()
 
-	err := db.DeleteStoreAdminDir(s.cfg.DataDir, owner, repo)
+	err = db.DeleteStoreAdminDir(s.cfg.DataDir, owner, repo)
+	s.mu.Lock()
+	delete(s.locks, slug)
+	delete(s.pushes, slug)
+	s.mu.Unlock()
 	rawlog.Log("store-admin remove store error=%s", faultOrError(err))
 	return err
+}
+
+// UploadsDir returns the temporary directory used to stage incoming admin IPA uploads.
+func (s *Service) UploadsDir() string {
+	return filepath.Join(s.cfg.DataDir, "store-admin", ".uploads")
 }
 
 // Overview returns the locally cached overview for owner/repo without secrets.
@@ -221,6 +264,53 @@ func (s *Service) Overview(ctx context.Context, owner, repo string) (wire.StoreO
 		return wire.StoreOverview{}, err
 	}
 	return s.overviewLocked(ctx, storeDb, owner, repo)
+}
+
+// DefSnapshot returns the default repository's working draft index, local icons directory, last sync time, and content revision.
+func (s *Service) DefSnapshot(ctx context.Context) (*storeindex.Index, string, time.Time, string, error) {
+	lk := s.repoLock(s.defOwner + "/" + s.defRepo)
+	lk.rw.RLock()
+	defer lk.rw.RUnlock()
+	storeDb, err := s.openExistingDb(s.defOwner, s.defRepo)
+	if err != nil {
+		return nil, "", time.Time{}, "", err
+	}
+	st, err := storeDb.LoadState(ctx)
+	if err != nil {
+		return nil, "", time.Time{}, "", err
+	}
+	var syncedAt time.Time
+	if st.SyncedAt != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339, st.SyncedAt); parseErr == nil {
+			syncedAt = parsed
+		}
+	}
+	rev := "empty"
+	if len(st.IndexYaml) > 0 {
+		rev = sha256Hex(st.IndexYaml)
+	}
+	s.mu.Lock()
+	if s.defSnapIdx != nil && s.defSnapRev == rev {
+		idx := s.defSnapIdx
+		s.mu.Unlock()
+		return idx, storeDb.IconsDir(), syncedAt, rev, nil
+	}
+	s.mu.Unlock()
+	if len(st.IndexYaml) == 0 {
+		return nil, storeDb.IconsDir(), syncedAt, rev, nil
+	}
+	parsed, err := storeindex.DecodeYaml(st.IndexYaml)
+	if errors.Is(err, storeindex.ErrLegacyFormatVersion) {
+		return nil, storeDb.IconsDir(), syncedAt, "empty", nil
+	}
+	if err != nil {
+		return nil, "", time.Time{}, "", err
+	}
+	s.mu.Lock()
+	s.defSnapRev = rev
+	s.defSnapIdx = &parsed
+	s.mu.Unlock()
+	return &parsed, storeDb.IconsDir(), syncedAt, rev, nil
 }
 
 // SetToken verifies GitHub write access and only then encrypts and stores the PAT in store.db.
@@ -241,6 +331,10 @@ func (s *Service) SetToken(ctx context.Context, owner, repo, rawToken string) (w
 		return wire.StoreTokenCheckResult{}, err
 	}
 	slug := owner + "/" + repo
+	if err := s.requireNotPushing(slug); err != nil {
+		rawlog.Log("store-admin set token error=%s", faultOrError(err))
+		return wire.StoreTokenCheckResult{}, err
+	}
 	lk := s.repoLock(slug)
 	lk.rw.RLock()
 	if _, err := s.openExistingDb(owner, repo); err != nil {
@@ -261,7 +355,11 @@ func (s *Service) SetToken(ctx context.Context, owner, repo, rawToken string) (w
 		return wire.StoreTokenCheckResult{}, err
 	}
 
-	lk.mut.Lock()
+	lk, err = s.lockMutation(slug)
+	if err != nil {
+		rawlog.Log("store-admin set token error=%s", faultOrError(err))
+		return wire.StoreTokenCheckResult{}, err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -285,8 +383,11 @@ func (s *Service) DeleteToken(ctx context.Context, owner, repo string) error {
 	if err := validateRepo(owner, repo); err != nil {
 		return err
 	}
-	lk := s.repoLock(owner + "/" + repo)
-	lk.mut.Lock()
+	lk, err := s.lockMutation(owner + "/" + repo)
+	if err != nil {
+		rawlog.Log("store-admin delete token error=%s", faultOrError(err))
+		return err
+	}
 	defer lk.mut.Unlock()
 	lk.rw.Lock()
 	defer lk.rw.Unlock()
@@ -368,35 +469,53 @@ func (s *Service) overviewLocked(ctx context.Context, storeDb *db.StoreAdminDb, 
 	draftReleaseId := st.DraftTag
 
 	if len(st.IndexYaml) > 0 {
-		parsed, err := storeindex.DecodeYaml(st.IndexYaml)
+		parsedPtr, err := decodeOptionalIndex(st.IndexYaml)
 		if err != nil {
 			return wire.StoreOverview{}, err
 		}
-		idxPtr = &parsed
-		if len(st.DiffJson) > 0 {
-			if err := json.Unmarshal(st.DiffJson, &diff); err != nil {
+		if parsedPtr != nil {
+			parsed := *parsedPtr
+			latestIdx, err := decodeOptionalIndex(st.LatestIndexYaml)
+			if err != nil {
 				return wire.StoreOverview{}, err
 			}
-		}
-		releaseNotes = storeindex.FormatReleaseNotes(parsed, diff)
-		if draftReleaseId == "" && st.LocalDirty && parsed.ReleaseId != "" && parsed.ReleaseId != st.LatestTag {
-			draftReleaseId = parsed.ReleaseId
-		}
-		remotePrefix := ""
-		if st.DraftTag != "" {
-			remotePrefix = st.DraftTag + "/"
-		}
-		localPrefix := ""
-		if st.LocalDirty && parsed.ReleaseId != "" && parsed.ReleaseId != st.LatestTag {
-			localPrefix = parsed.ReleaseId + "/"
-		}
-		for _, app := range parsed.Apps {
-			for _, ver := range app.Versions {
-				if (remotePrefix != "" && strings.HasPrefix(ver.File.Path, remotePrefix)) ||
-					(localPrefix != "" && strings.HasPrefix(ver.File.Path, localPrefix)) {
-					draftPaths = append(draftPaths, ver.File.Path)
+			idxPtr = &parsed
+			if draftReleaseId == "" && st.LocalDirty && parsed.ReleaseId != "" && parsed.ReleaseId != st.LatestTag {
+				draftReleaseId = parsed.ReleaseId
+			}
+			remotePrefix := ""
+			if st.DraftTag != "" {
+				remotePrefix = st.DraftTag + "/"
+			}
+			localPrefix := ""
+			if st.LocalDirty && parsed.ReleaseId != "" && parsed.ReleaseId != st.LatestTag {
+				localPrefix = parsed.ReleaseId + "/"
+			}
+			for _, b := range parsed.Bundles {
+				for _, ver := range b.Versions {
+					if (remotePrefix != "" && strings.HasPrefix(ver.File.Path, remotePrefix)) ||
+						(localPrefix != "" && strings.HasPrefix(ver.File.Path, localPrefix)) {
+						draftPaths = append(draftPaths, ver.File.Path)
+					}
 				}
 			}
+			if latestIdx != nil || st.LatestTag == "" {
+				diff = storeindex.ComputeDiff(latestIdx, parsed)
+			} else {
+				for _, b := range parsed.Bundles {
+					for _, ver := range b.Versions {
+						if (remotePrefix != "" && strings.HasPrefix(ver.File.Path, remotePrefix)) ||
+							(localPrefix != "" && strings.HasPrefix(ver.File.Path, localPrefix)) {
+							diff.Added = append(diff.Added, storeindex.VersionRef{
+								BundleId: b.Id,
+								Version:  ver.Version,
+								Build:    ver.Build,
+							})
+						}
+					}
+				}
+			}
+			releaseNotes = storeindex.FormatReleaseNotes(parsed, latestIdx, diff)
 		}
 	}
 
@@ -431,6 +550,7 @@ func (s *Service) overviewLocked(ctx context.Context, storeDb *db.StoreAdminDb, 
 		Diff:              diff,
 		Index:             idxPtr,
 		DraftVersionPaths: draftPaths,
+		Push:              s.pushStatus(owner + "/" + repo),
 	}, nil
 }
 
@@ -466,9 +586,26 @@ func (s *Service) resolveToken(st db.StoreAdminState, owner, repo string) (strin
 	return "", wire.StoreTokenNone
 }
 
+func decodeOptionalIndex(raw []byte) (*storeindex.Index, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	parsed, err := storeindex.DecodeYaml(raw)
+	if errors.Is(err, storeindex.ErrLegacyFormatVersion) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
+}
+
 func (s *Service) currentIndexOrEmpty(st db.StoreAdminState, owner, repo string) (storeindex.Index, error) {
 	if len(st.IndexYaml) > 0 {
-		return storeindex.DecodeYaml(st.IndexYaml)
+		parsed, err := storeindex.DecodeYaml(st.IndexYaml)
+		if !errors.Is(err, storeindex.ErrLegacyFormatVersion) {
+			return parsed, err
+		}
 	}
 	return newEmptyIndex(owner, repo, storeindex.NextReleaseId(s.now(), nil)), nil
 }
@@ -522,43 +659,6 @@ func (s *Service) openCachedDb(owner, repo string, create bool) (*db.StoreAdminD
 	s.dbs[slug] = opened
 	s.mu.Unlock()
 	return opened, nil
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
-		return nil
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }
 
 func toWireTokenCheck(res tokenAccess) wire.StoreTokenCheckResult {

@@ -124,19 +124,24 @@ func TestStoreAdminHttpApiLifecycle(t *testing.T) {
 		t.Fatal("PAT leaked in overview response")
 	}
 
-	// Create a public tag first so we can attach tagIds on upload and also verify PUT /apps/{bundleId} & DELETE /tags/{id}.
-	saveTagRec := doAppReq(t, a, http.MethodPost, "/api/store-admin/stores/hyperion-cs/appleseum-store/tags", tokenCsrf, strings.NewReader(`{"name":"WebTag","color":"purple","weight":25,"aliases":["Веб"],"apps":[]}`), "application/json")
+	// Create category, badge tag, attach tagIds on upload, edit bundle & create product, preview draft via /api/store/catalog?store=local/draft, and publish release.
+	catRec := doAppReq(t, a, http.MethodPost, "/api/store-admin/stores/hyperion-cs/appleseum-store/categories", tokenCsrf, strings.NewReader(`{"id":"utils","name":{"en":"Utilities","ru":"Утилиты"},"aliases":["Tools"]}`), "application/json")
+	if catRec.Code != http.StatusOK {
+		t.Fatalf("POST /categories = %d (%s)", catRec.Code, catRec.Body.String())
+	}
+
+	saveTagRec := doAppReq(t, a, http.MethodPost, "/api/store-admin/stores/hyperion-cs/appleseum-store/tags", tokenCsrf, strings.NewReader(`{"name":{"en":"WebTag"},"color":"purple","weight":25,"aliases":["Веб"],"products":[],"bundles":[]}`), "application/json")
 	if saveTagRec.Code != http.StatusOK {
 		t.Fatalf("POST /tags = %d (%s)", saveTagRec.Code, saveTagRec.Body.String())
 	}
 	var ov wire.StoreOverview
 	_ = json.Unmarshal(saveTagRec.Body.Bytes(), &ov)
-	if ov.Index == nil || len(ov.Index.Tags) != 1 || ov.Index.Tags[0].Color != storeindex.TagColorPurple || ov.Index.Tags[0].Weight != 25 {
+	if ov.Index == nil || len(ov.Index.Tags) != 1 || ov.Index.Tags[0].Color != storeindex.TagColorPurple || ov.Index.Tags[0].Weight != 25 || len(ov.Index.Categories) != 1 {
 		t.Fatalf("unexpected overview after POST /tags: %+v", ov)
 	}
 	webTagId := ov.Index.Tags[0].Id
 
-	// Upload IPA for check & add with tagIds, fetch cached icon, edit app name/aliases, and publish release.
+	// Upload IPA for check & add with tagIds, fetch cached icon, edit bundle metadata, and publish release.
 	ipaBytes := buildUploadTestIpa(t)
 	checkRec := httptest.NewRequest(http.MethodPost, "http://localhost/api/store-admin/stores/hyperion-cs/appleseum-store/check/upload", bytes.NewReader(ipaBytes))
 	checkRec.Header.Set("X-CSRF-Token", tokenCsrf)
@@ -153,7 +158,7 @@ func TestStoreAdminHttpApiLifecycle(t *testing.T) {
 		t.Fatalf("unexpected check/upload result: %+v", checkOut)
 	}
 
-	addReq := httptest.NewRequest(http.MethodPost, "http://localhost/api/store-admin/stores/hyperion-cs/appleseum-store/add/upload?tagIds="+webTagId, bytes.NewReader(ipaBytes))
+	addReq := httptest.NewRequest(http.MethodPost, "http://localhost/api/store-admin/stores/hyperion-cs/appleseum-store/add/upload?categoryIds=utils&country=ru&tagIds="+webTagId, bytes.NewReader(ipaBytes))
 	addReq.Header.Set("X-CSRF-Token", tokenCsrf)
 	addReq.Header.Set("Content-Disposition", `attachment; filename="app.ipa"`)
 	addReq.ContentLength = int64(len(ipaBytes))
@@ -163,21 +168,60 @@ func TestStoreAdminHttpApiLifecycle(t *testing.T) {
 		t.Fatalf("POST /add/upload = %d (%s)", w.Code, w.Body.String())
 	}
 	_ = json.Unmarshal(w.Body.Bytes(), &ov)
-	if ov.HasDraft || !ov.HasLocalChanges || ov.PendingUploads != 1 || ov.Index == nil || len(ov.Index.Apps) != 1 || len(ov.Index.Tags) != 1 || len(ov.Index.Apps[0].Tags) != 1 {
+	if ov.HasDraft || !ov.HasLocalChanges || ov.PendingUploads != 1 || ov.Index == nil || len(ov.Index.Bundles) != 1 || len(ov.Index.Tags) != 1 || len(ov.Index.Bundles[0].Tags) != 1 || ov.Index.Bundles[0].Country != "ru" {
 		t.Fatalf("unexpected overview after local add/upload: %+v", ov)
 	}
 
-	// Update manual app name and private aliases via HTTP PUT /apps/{bundleId}.
-	updRec := doAppReq(t, a, http.MethodPut, "/api/store-admin/stores/hyperion-cs/appleseum-store/apps/com.example.web", tokenCsrf, strings.NewReader(`{"name":"Web App Custom","tags":["`+webTagId+`"],"aliases":["Custom Alias"]}`), "application/json")
+	// Update manual bundle name and private aliases via HTTP PUT /bundles/{bundleId}.
+	updRec := doAppReq(t, a, http.MethodPut, "/api/store-admin/stores/hyperion-cs/appleseum-store/bundles/com.example.web", tokenCsrf, strings.NewReader(`{"productId":"","name":"Web App Custom","country":"kz","categories":["utils"],"tags":["`+webTagId+`"],"aliases":["Custom Alias"]}`), "application/json")
 	if updRec.Code != http.StatusOK {
-		t.Fatalf("PUT /apps/com.example.web = %d (%s)", updRec.Code, updRec.Body.String())
+		t.Fatalf("PUT /bundles/com.example.web = %d (%s)", updRec.Code, updRec.Body.String())
 	}
 	_ = json.Unmarshal(updRec.Body.Bytes(), &ov)
-	if ov.Index.Apps[0].Name != "Web App Custom" || len(ov.Index.Apps[0].Aliases) != 1 || ov.Index.Apps[0].Aliases[0] != "Custom Alias" {
-		t.Fatalf("unexpected app after PUT /apps: %+v", ov.Index.Apps[0])
+	if ov.Index.Bundles[0].Name != "Web App Custom" || ov.Index.Bundles[0].Country != "kz" || len(ov.Index.Bundles[0].Aliases) != 1 || ov.Index.Bundles[0].Aliases[0] != "Custom Alias" {
+		t.Fatalf("unexpected bundle after PUT /bundles: %+v", ov.Index.Bundles[0])
 	}
 
-	iconName := ov.Index.Apps[0].Icon
+	iconName := ov.Index.Bundles[0].Icon
+	// Upload a custom PNG icon and attach via a new product.
+	var iconBuf bytes.Buffer
+	customImg := image.NewNRGBA(image.Rect(0, 0, 12, 12))
+	_ = png.Encode(&iconBuf, customImg)
+	upIconRec := doAppReq(t, a, http.MethodPost, "/api/store-admin/stores/hyperion-cs/appleseum-store/icons", tokenCsrf, &iconBuf, "image/png")
+	if upIconRec.Code != http.StatusOK {
+		t.Fatalf("POST /icons = %d (%s)", upIconRec.Code, upIconRec.Body.String())
+	}
+	var upIcon wire.StoreIconUploadResult
+	_ = json.Unmarshal(upIconRec.Body.Bytes(), &upIcon)
+	prodRec := doAppReq(t, a, http.MethodPost, "/api/store-admin/stores/hyperion-cs/appleseum-store/products", tokenCsrf, strings.NewReader(`{"name":"Web Product","aliases":["WP"],"icon":"`+upIcon.Icon+`","country":"ru","categories":["utils"],"tags":["`+webTagId+`"],"bundles":["com.example.web"]}`), "application/json")
+	if prodRec.Code != http.StatusOK {
+		t.Fatalf("POST /products = %d (%s)", prodRec.Code, prodRec.Body.String())
+	}
+	_ = json.Unmarshal(prodRec.Body.Bytes(), &ov)
+	if len(ov.Index.Products) != 1 || ov.Index.Bundles[0].ProductId != ov.Index.Products[0].Id {
+		t.Fatalf("unexpected product linkage: %+v", ov.Index)
+	}
+
+	// Storefront client preview shows local/draft source with edited product!
+	sourcesRec := doAppReq(t, a, http.MethodGet, "/api/store/stores", tokenCsrf, nil, "")
+	if sourcesRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/store/stores = %d", sourcesRec.Code)
+	}
+	var sources wire.StoreListResult
+	_ = json.Unmarshal(sourcesRec.Body.Bytes(), &sources)
+	if len(sources.Stores) != 2 || !sources.Stores[1].Draft || sources.Stores[1].Id != "local/draft" {
+		t.Fatalf("expected local/draft preview source, got %+v", sources)
+	}
+	draftCatRec := doAppReq(t, a, http.MethodGet, "/api/store/catalog?store=local/draft", tokenCsrf, nil, "")
+	if draftCatRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/store/catalog?store=local/draft = %d (%s)", draftCatRec.Code, draftCatRec.Body.String())
+	}
+	var draftCat wire.StoreCatalogPage
+	_ = json.Unmarshal(draftCatRec.Body.Bytes(), &draftCat)
+	if draftCat.Total != 1 || draftCat.Items[0].Name != "Web Product" {
+		t.Fatalf("expected Web Product in draft preview catalog, got %+v", draftCat)
+	}
+
 	iconRec := doAppReq(t, a, http.MethodGet, "/api/store-admin/stores/hyperion-cs/appleseum-store/icons/"+iconName, tokenCsrf, nil, "")
 	if iconRec.Code != http.StatusOK || iconRec.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("GET /icons/%s = %d ct=%q", iconName, iconRec.Code, iconRec.Header().Get("Content-Type"))

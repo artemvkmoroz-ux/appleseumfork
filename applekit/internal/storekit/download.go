@@ -82,10 +82,11 @@ func (s *Session) PrepareDownload(ctx context.Context, id int64, versionId strin
 		Version:   asString(meta["bundleShortVersionString"]),
 		Build:     asString(meta["bundleVersion"]),
 	}
-	// Preserve the private cookie jar before the session drops its credentials.
+	// Preserve the private cookie jar and platform metadata before the session drops its credentials.
 	client := &http.Client{Transport: s.Client.Transport, Jar: s.Client.Jar}
+	metadata := s.metadata
 	return func(ctx context.Context, path string, progress func(DownloadProgress), options DownloadOptions) (string, error) {
-		return (&Session{Client: client}).downloadItemWithOptions(ctx, item, path, progress, options)
+		return (&Session{Client: client, metadata: metadata}).downloadItemWithOptions(ctx, item, path, progress, options)
 	}, info, nil
 }
 
@@ -141,11 +142,12 @@ func (s *Session) fetchToFileWithOptions(ctx context.Context, url, path, expecte
 		idle = time.AfterFunc(options.IdleTimeout, cancel)
 		defer idle.Stop()
 	}
-	req, err := http.NewRequestWithContext(httpx.WithProfile(ctx, httpx.Configurator), http.MethodGet, url, nil)
+	reqCtx := httpx.WithPlatform(httpx.WithProfile(ctx, httpx.Configurator), s.Platform())
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", DefDownloadUserAgent)
+	req.Header.Set("User-Agent", httpx.UserAgentFor(reqCtx))
 	// A redirect-following client (the session client suppresses redirects for login).
 	client := &http.Client{Transport: s.Client.Transport, Jar: s.Client.Jar}
 	resp, err := client.Do(req)

@@ -39,7 +39,7 @@ export const ru = {
       'Apple не приняла код подтверждения. Проверьте код и введите его снова.',
     verification_expired: 'Проверку входа нужно начать заново. Введите Apple ID и пароль.',
     apple_device_verification_failed:
-      'Apple не удалось проверить устройство для входа. Это не означает, что пароль неверный.',
+      'Apple не удалось проверить устройство для входа. Это не означает, что пароль неверный. Повторите попытку позже.',
     apple_response_unexpected:
       'Не удалось завершить вход: неожиданный ответ Apple. Подробности — в журнале сервера.',
     login_processing_failed: 'Не удалось обработать данные входа. Подробности — в журнале сервера.',
@@ -63,7 +63,6 @@ export const ru = {
       'Не найден сохранённый DRM-ключ для этого аккаунта. Получите или импортируйте ключ в Настройках.',
     server_unavailable: 'Сервер останавливается или перегружен. Попробуйте чуть позже.',
     busy: 'Дождитесь завершения текущего действия.',
-    sharing_active: 'Раздача уже идёт. Остановите её перед запуском новой.',
     sharing_limit: 'Можно запустить не больше 8 раздач. Остановите одну из активных.',
     sharing_duplicate: 'Раздача с таким набором файлов уже запущена.',
     delivery_verification_failed:
@@ -83,6 +82,8 @@ export const ru = {
     files_in_use: 'Файлы сейчас передаются. Повторите удаление позже.',
     not_found: 'Запись больше недоступна.',
     store_unavailable: 'Не удалось загрузить каталог магазина. Попробуйте ещё раз.',
+    store_unsupported_version:
+      'Эта версия магазина не поддерживается — формат индекса новее текущей утилиты. Проверьте обновления утилиты Appleseum.',
     store_token_required: 'Укажите GitHub Fine-grained PAT с правами записи для этого репозитория.',
     store_token_rejected: 'GitHub отклонил токен или не хватает прав записи.',
     store_github_unavailable: 'Не удалось связаться с GitHub API. Попробуйте позже.',
@@ -95,6 +96,9 @@ export const ru = {
     store_duplicate_version:
       'Эта версия и билд уже есть в индексе. Подтвердите добавление, если нужно добавить вариант.',
     store_invalid_tag: 'Проверьте название тега, цвет, список приложений и псевдонимы.',
+    store_invalid_category: 'Проверьте идентификатор (slug), название и псевдонимы категории.',
+    store_invalid_product: 'Проверьте название, иконку, страну, категории, теги и бандлы продукта.',
+    store_invalid_icon: 'Не удалось прочитать изображение иконки. Загрузите PNG, JPEG или WebP.',
     store_no_draft: 'Нет активного черновика релиза для публикации.',
     store_sync_conflict:
       'Состояние на GitHub изменилось с момента последнего обновления. Сначала обновите с GitHub.',
@@ -143,7 +147,7 @@ export const en: typeof ru = {
       'Apple did not accept the verification code. Check it and enter it again.',
     verification_expired: 'Start sign-in verification again. Enter your Apple ID and password.',
     apple_device_verification_failed:
-      'Apple could not verify the device for sign-in. This does not mean the password is incorrect.',
+      'Apple could not verify the device for sign-in. This does not mean the password is incorrect. Try again later.',
     apple_response_unexpected:
       'Could not complete sign-in: unexpected response from Apple. See the server log for details.',
     login_processing_failed: 'Could not process sign-in data. See the server log for details.',
@@ -165,7 +169,6 @@ export const en: typeof ru = {
     drm_key_missing: 'No saved DRM key found for this account. Fetch or import a key in Settings.',
     server_unavailable: 'The server is shutting down or busy. Try again shortly.',
     busy: 'Wait for the current action to finish.',
-    sharing_active: 'Hosting is already active. Stop it before starting again.',
     sharing_limit: 'You can host up to 8 sets of files. Stop an existing session first.',
     sharing_duplicate: 'The same set of files is already being hosted.',
     delivery_verification_failed:
@@ -184,6 +187,8 @@ export const en: typeof ru = {
     files_in_use: 'Apps are being installed. Try deleting them later.',
     not_found: 'This item is no longer available.',
     store_unavailable: 'Could not load the store catalog. Please try again.',
+    store_unsupported_version:
+      'This store format version is newer than your Appleseum version. Check for updates of the Appleseum utility.',
     store_token_required:
       'Configure a GitHub Fine-grained PAT with write permissions for this repository.',
     store_token_rejected: 'GitHub rejected the token or write permissions are missing.',
@@ -196,6 +201,9 @@ export const en: typeof ru = {
     store_duplicate_version:
       'This version and build already exist in the index. Confirm to add another variant.',
     store_invalid_tag: 'Check the tag name, color, attached apps, and search aliases.',
+    store_invalid_category: 'Check the category slug id, display name, and search aliases.',
+    store_invalid_product: 'Check the product name, icon, country, categories, tags, and bundles.',
+    store_invalid_icon: 'Could not decode icon image. Upload a valid PNG, JPEG, or WebP image.',
     store_no_draft: 'There is no active draft release to publish.',
     store_sync_conflict:
       'GitHub releases changed since your last pull. Pull from GitHub before pushing.',

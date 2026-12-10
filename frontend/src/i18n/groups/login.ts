@@ -4,7 +4,7 @@ import { productTagline, productTaglineRu } from '../../api/types.ts'
 export const ru = {
   title: productTaglineRu,
   intro:
-    'Даже те, которые уже недоступны в App Store — устанавливайте их на iPhone/iPad, без кабеля.',
+    'Даже те, которых нет в App Store и в ваших "покупках" — устанавливайте на iPhone/iPad без кабеля.',
   signingIn: 'Выполняется вход',
   signInTitle: 'Вход',
   signInText: 'Введите данные для входа в аккаунт Apple.',
@@ -33,7 +33,8 @@ export const ru = {
 
 export const en: typeof ru = {
   title: productTagline,
-  intro: 'Even apps delisted from the App Store — install them on iPhone/iPad without a cable.',
+  intro:
+    'Even apps missing from the App Store and your "purchases" — install them on iPhone/iPad without a cable.',
   signingIn: 'Signing in',
   signInTitle: 'Sign in',
   signInText: 'Enter your Apple account sign-in details.',

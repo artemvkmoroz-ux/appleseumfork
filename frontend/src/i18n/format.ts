@@ -1,4 +1,5 @@
 import { computed } from 'vue'
+import { countryName } from './countries.ts'
 import { language, languages, t } from './index.ts'
 
 const formats = computed(() => {
@@ -79,11 +80,23 @@ export function purchaseDate(value: string) {
 }
 
 export function region(code: string) {
+  const localized = countryName(code, language.value)
+  if (localized) return localized
   try {
     return formats.value.regions.of(code.toUpperCase()) ?? code
   } catch {
     return code
   }
+}
+
+export function formatCountry(code: string) {
+  const clean = code.trim().toLowerCase()
+  if (!clean || clean === 'none') return t.value.storeCountryUnspecified
+  return region(clean)
+}
+
+export function formatVersionBuild(version: string, build?: string): string {
+  return build && build !== version ? `${version} (${build})` : version
 }
 
 export function formatVersion(version: string, minimumOs: string, fallback = t.value.noValue) {

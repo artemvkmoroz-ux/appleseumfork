@@ -15,9 +15,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hyperion-cs/appleseum/applekit/internal/bundle"
 	"github.com/hyperion-cs/appleseum/applekit/internal/plistutil"
+	"github.com/hyperion-cs/appleseum/applekit/internal/zipnorm"
 )
 
 const (
@@ -133,6 +135,7 @@ type Details struct {
 	PortableRecipeCount      int
 	ManifestSinfPaths        []string
 	ManifestReplicationCount int
+	NeedsZipNormalization    bool
 	Sinfs                    []SinfDetails
 
 	appPrefix string
@@ -155,10 +158,14 @@ func (d Details) ArtistUrl() string {
 // InspectDetails reads app metadata, executable code signature, iTunes metadata privacy,
 // AppleseumManifest.json status, SC_Info manifest, and all SINF trees without storing secrets.
 func InspectDetails(ipaPath string) (Details, error) {
-	return inspectDetailsWithRoots(ipaPath, nil)
+	return inspectDetailsAt(ipaPath, nil, time.Now().UTC())
 }
 
 func inspectDetailsWithRoots(ipaPath string, roots *x509.CertPool) (Details, error) {
+	return inspectDetailsAt(ipaPath, roots, time.Now().UTC())
+}
+
+func inspectDetailsAt(ipaPath string, roots *x509.CertPool, now time.Time) (Details, error) {
 	var details Details
 	details.MetadataPrivacy = MetadataAbsent
 	details.PortableManifest = PortableAbsent
@@ -168,10 +175,11 @@ func inspectDetailsWithRoots(ipaPath string, roots *x509.CertPool) (Details, err
 		return details, err
 	}
 	defer archive.Close()
+	details.NeedsZipNormalization = zipnorm.NeedsNormalization(&archive.Reader)
 
 	var appPrefix, executableName string
-	var infoPlistFile, codeResourcesFile, scManifestFile, itunesMetaFile, portableFile *zip.File
-	var hasCodeResources, hasProfile bool
+	var infoPlistFile, codeResourcesFile, profileFile, scManifestFile, itunesMetaFile, portableFile *zip.File
+	var hasCodeResources bool
 	var sinfFiles []*zip.File
 
 	for _, f := range archive.File {
@@ -225,7 +233,7 @@ func inspectDetailsWithRoots(ipaPath string, roots *x509.CertPool) (Details, err
 			hasCodeResources = true
 			codeResourcesFile = f
 		case f.Name == profilePath:
-			hasProfile = true
+			profileFile = f
 		case f.Name == scManifestPath:
 			scManifestFile = f
 		case f.Name == "iTunesMetadata.plist":
@@ -249,11 +257,19 @@ func inspectDetailsWithRoots(ipaPath string, roots *x509.CertPool) (Details, err
 			codeResourcesRaw = raw
 		}
 	}
+	var profile parsedProfile
+	if profileFile != nil {
+		if rawProfile, err := readZipBytes(profileFile, maxProvisioningProfileBytes); err == nil {
+			profile = parseProvisioningProfile(rawProfile)
+		} else {
+			profile = parsedProfile{present: true}
+		}
+	}
 	execReader, err := execFile.Open()
 	if err != nil {
 		return details, err
 	}
-	codeSign, mainProbe, err := inspectMachoSignature(execReader, roots, hasCodeResources, hasProfile, infoBytes, codeResourcesRaw)
+	codeSign, mainProbe, err := inspectMachoSignature(execReader, roots, hasCodeResources, profile, infoBytes, codeResourcesRaw, now)
 	execReader.Close()
 	if err != nil {
 		return details, err

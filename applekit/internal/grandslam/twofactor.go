@@ -36,7 +36,8 @@ func (s Service) trustedDevice(ctx context.Context, session SessionData, cpd map
 		strings.TrimSpace(session.Idms) == "" || len(session.Idms) > 16_384 {
 		return errors.New("grandslam: shared HTTP client and verified identity session required")
 	}
-	headers, err := s.headers(cpd)
+	reqCtx := httpx.WithProfile(ctx, httpx.AuthKit)
+	headers, err := s.headers(reqCtx, cpd)
 	if err != nil {
 		return err
 	}
@@ -66,7 +67,7 @@ func (s Service) trustedDevice(ctx context.Context, session SessionData, cpd map
 		endpoint = "https://gsa.apple.com/grandslam/GsService2/validate"
 		headers.Set("Security-Code", code)
 	}
-	req, err := http.NewRequestWithContext(httpx.WithProfile(ctx, httpx.AuthKit), http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
 	}

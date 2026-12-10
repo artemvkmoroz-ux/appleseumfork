@@ -17,6 +17,7 @@ import (
 	"github.com/hyperion-cs/appleseum/applekit"
 	"github.com/hyperion-cs/appleseum/applekit/ipa"
 
+	"appleseum/backend/internal/db"
 	"appleseum/backend/internal/fault"
 	"appleseum/backend/internal/library"
 	"appleseum/backend/internal/wire"
@@ -61,6 +62,10 @@ func (s *Service) downloadNext() bool {
 		s.lib.StorageFailure(err)
 		s.report("store_download_claim", err)
 		return false
+	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
 	}
 
 	ctx, cancel := context.WithTimeout(s.ctx, downloadTimeout)
@@ -142,6 +147,31 @@ func (s *Service) downloadNext() bool {
 		}
 		return finish(wire.Failed, code)
 	}
+	changed, repackErr := ipa.RepackIpa(ctx, partial, partial, ipa.RepackOptions{NormalizeZip: true})
+	if repackErr != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return finish(wire.Failed, fault.DownloadTimeout)
+		}
+		if ctx.Err() != nil {
+			return finish(wire.Canceled, "")
+		}
+		s.lib.StorageFailure(repackErr)
+		s.report("store_ipa_normalize", repackErr)
+		code := fault.InvalidPackage
+		if fault.Of(repackErr) == fault.StorageFull {
+			code = fault.StorageFull
+		}
+		return finish(wire.Failed, code)
+	}
+	if changed {
+		stat, statErr := os.Stat(partial)
+		if statErr != nil {
+			s.lib.StorageFailure(statErr)
+			s.report("store_ipa_stat", statErr)
+			return finish(wire.Failed, fault.Of(statErr))
+		}
+		size = stat.Size()
+	}
 
 	if job.IconPath != "" {
 		if iconRaw, readErr := os.ReadFile(job.IconPath); readErr == nil {
@@ -160,7 +190,8 @@ func (s *Service) downloadNext() bool {
 		return finish(wire.Canceled, "")
 	}
 
-	switch err = s.db.PublishStoreDownload(context.WithoutCancel(ctx), partial, meta, job, size); {
+	publishScope := db.Scope{Owner: job.Owner, Public: s.public, SharedLibrary: s.sharedLibrary}
+	switch err = s.db.PublishStoreDownload(context.WithoutCancel(ctx), publishScope, partial, meta, job, size); {
 	case err == nil:
 		return true
 	case fault.Is(err, fault.Canceled):

@@ -2,6 +2,7 @@ package storekit
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -36,12 +37,9 @@ func (s *Session) financeJson(ctx context.Context, endpoint string, input, outpu
 		method = http.MethodPost
 	}
 
-	if s.amd.Provider != nil {
-		ctx = httpx.WithPlatform(ctx, s.metadata.Platform)
-	}
-	ctx = httpx.WithProfile(ctx, httpx.MacAppStore)
+	ctx = httpx.WithPlatform(httpx.WithProfile(ctx, httpx.MacAppStore), s.Platform())
 	client := httpx.NoRedirect(s.Client)
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < 6; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
 		if err != nil {
 			return err
@@ -49,7 +47,7 @@ func (s *Session) financeJson(ctx context.Context, endpoint string, input, outpu
 		req.Header.Set("User-Agent", httpx.UserAgentFor(ctx))
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Accept-Encoding", "br, gzip, deflate")
-		req.Header.Set("Accept-Language", "en-us")
+		req.Header.Set("Accept-Language", cmp.Or(s.metadata.Language, "en-us"))
 		req.Header.Set("X-Apple-Client-Application", "com.apple.AppStore")
 		req.Header.Set("X-Mme-Client-Info", httpx.PlatformFromContext(ctx).ClientInfo("com.apple.AppStore/3.0 (com.apple.AppStore/3.0)"))
 		req.Header.Set("X-Apple-Store-Front", strings.Split(s.Account.StoreFront, "-")[0]+"-2,13")
@@ -73,7 +71,7 @@ func (s *Session) financeJson(ctx context.Context, endpoint string, input, outpu
 			if s.amd.Provider == nil {
 				return fmt.Errorf("%s requires AMD action %q without a controller", operation, action)
 			}
-			if attempt == 2 {
+			if attempt == 5 {
 				return fmt.Errorf("%s exceeded AMD action limit", operation)
 			}
 			handled, err := s.amd.HandleAction(ctx, s.Client, s.metadata, resp.Header, s.Account.Guid, s.now())

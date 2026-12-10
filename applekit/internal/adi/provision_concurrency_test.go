@@ -14,7 +14,7 @@ import (
 func TestIdmsProvisioningConcurrentCompletion(t *testing.T) {
 	d := testfixture.Load(t)
 	for _, abort := range []bool{false, true} {
-		pending, err := BeginIdms(d.Uuid, d.Idms.Spim, time.Unix(d.Time, 0))
+		pending, err := beginIdmsDeterministic(d.Uuid, d.Idms.Spim, time.Unix(d.Time, 0))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +63,7 @@ func TestAmdConcurrentEraseCannotResurrectRecord(t *testing.T) {
 	at := time.Unix(d.Time, 0)
 	for range 32 {
 		state, _ := NewAmd(d.Uuid)
-		pending, err := state.BeginAmd(d.Amd.Spim, at)
+		pending, err := state.beginAmdDeterministic(d.Amd.Spim, at)
 		if err != nil {
 			t.Fatal(err)
 		}

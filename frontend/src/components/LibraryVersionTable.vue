@@ -6,6 +6,7 @@ import { usePageSizing } from '../composables/usePageSizing.ts'
 import { bytes, formatVersion, purchaseDate } from '../i18n/format.ts'
 import { t } from '../i18n/index.ts'
 import DataTable from './DataTable.vue'
+import AppArtwork from './AppArtwork.vue'
 import TableRow from './TableRow.vue'
 import type { TableColumn } from './table.ts'
 
@@ -13,6 +14,7 @@ const props = defineProps<{
   versions: LibraryVersion[]
   mode: 'single' | 'multi'
   selected: string[]
+  isProduct?: boolean
   requireManage?: boolean
   busy?: boolean
 }>()
@@ -34,12 +36,22 @@ const {
 const newestId = computed(() => props.versions[0]?.id ?? '')
 
 const columns = computed<TableColumn[]>(() => [
-  { key: 'version', label: t.value.appVersion },
+  { key: 'version', label: t.value.version },
   { key: 'size', label: t.value.detailsSize },
 ])
 
 function versionLabel(v: LibraryVersion) {
   return formatVersion(v.version, v.minimumOs)
+}
+
+function versionTitle(v: LibraryVersion) {
+  return v.releasedAt ? purchaseDate(v.releasedAt) : versionLabel(v)
+}
+
+function desktopSub(v: LibraryVersion) {
+  return [props.isProduct ? v.name : '', v.releasedAt ? versionLabel(v) : '']
+    .filter(Boolean)
+    .join('; ')
 }
 
 function isSelected(v: LibraryVersion) {
@@ -51,9 +63,9 @@ function isDisabled(v: LibraryVersion) {
 }
 
 function mobileMeta(v: LibraryVersion) {
-  return [v.releasedAt ? t.value.releasedOn(purchaseDate(v.releasedAt)) : '', bytes(v.size)]
+  return [props.isProduct ? v.name : '', v.releasedAt ? versionLabel(v) : '', bytes(v.size)]
     .filter(Boolean)
-    .join(', ')
+    .join('; ')
 }
 </script>
 
@@ -97,18 +109,19 @@ function mobileMeta(v: LibraryVersion) {
               :disabled="isDisabled(v)"
               @change="emit('toggle', v)"
             />
+            <AppArtwork v-if="isProduct" :src="v.icon" class="library-ver-icon" />
             <span class="library-version-copy">
               <span class="library-version-head">
-                <span class="tabular">{{ versionLabel(v) }}</span>
-                <span v-if="v.id === newestId && versions.length > 1" class="badge">
+                <span class="tabular">{{ versionTitle(v) }}</span>
+                <span v-if="v.id === newestId && versions.length > 1" class="badge latest-badge">
                   {{ t.newestDownloaded }}
                 </span>
                 <span v-if="requireManage && !v.canManage" class="badge warning">
                   {{ t.readOnlyVersion }}
                 </span>
               </span>
-              <small v-if="v.releasedAt" class="desktop-only tabular">
-                {{ t.releasedOn(purchaseDate(v.releasedAt)) }}
+              <small v-if="desktopSub(v)" class="desktop-only tabular">
+                {{ desktopSub(v) }}
               </small>
               <small v-if="mobileMeta(v)" class="mobile-only tabular">{{ mobileMeta(v) }}</small>
             </span>
@@ -133,10 +146,15 @@ function mobileMeta(v: LibraryVersion) {
   table-layout: fixed;
 }
 .library-version-table-host :deep(.library-version-table th:first-child) {
-  width: 72%;
+  width: auto;
 }
 .library-version-table-host :deep(.library-version-table th:nth-child(2)) {
-  width: 28%;
+  width: 6.5rem;
+  text-align: right;
+  white-space: nowrap;
+}
+.library-version-table-host :deep(.library-version-table td) {
+  vertical-align: middle;
 }
 .library-version-table-host :deep(.page-size) {
   flex-wrap: wrap;
@@ -144,8 +162,8 @@ function mobileMeta(v: LibraryVersion) {
 .library-version-option {
   display: flex;
   align-items: center;
-  gap: var(--s3);
-  min-height: 38px;
+  gap: var(--s2);
+  min-height: 0;
   cursor: pointer;
   font-size: var(--sm);
 }
@@ -166,15 +184,32 @@ function mobileMeta(v: LibraryVersion) {
 .library-version-option input[type='radio'] {
   border-radius: 50%;
 }
+.library-ver-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.library-ver-icon :deep(svg) {
+  width: 15px;
+  height: 15px;
+}
 .library-version-copy {
+  display: grid;
+  gap: 2px;
   min-width: 0;
 }
 .library-version-head {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--s2);
+  gap: 2px var(--s2);
   font-weight: var(--medium);
+  line-height: 1.3;
+}
+.library-version-head .badge {
+  padding: 1px 6px;
+  line-height: 1.35;
 }
 .library-version-option small {
   display: block;
@@ -187,12 +222,10 @@ function mobileMeta(v: LibraryVersion) {
   }
 }
 .library-version-size {
+  text-align: right;
   font-size: var(--xs);
   color: var(--muted);
   white-space: nowrap;
-}
-.tabular {
-  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 600px) {
   .library-version-table-host :deep(.library-version-table tbody tr) {

@@ -11,11 +11,15 @@ type Page[T any] struct {
 }
 
 // Filter matches every row a list shows with these settings. Delisted
-// applies to the catalog, Mine to the library; shares match by text only.
+// applies to the catalog, Mine to the library, and Countries/Categories/Tags
+// to the store catalog; shares match by text only.
 type Filter struct {
-	Query    string `json:"query"`
-	Delisted bool   `json:"delisted"`
-	Mine     bool   `json:"mine"`
+	Query      string   `json:"query"`
+	Delisted   bool     `json:"delisted"`
+	Mine       bool     `json:"mine"`
+	Countries  []string `json:"countries,omitempty"`
+	Categories []string `json:"categories,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
 }
 
 // Selection names rows by id or by a filter, never both.
@@ -27,6 +31,13 @@ type Selection struct {
 type LibraryItem struct {
 	Cursor       string         `json:"cursor"`
 	CanManage    bool           `json:"canManage"`
+	CanRetry     bool           `json:"canRetry"`
+	Source       PackageSource  `json:"source"`
+	SourceStore  string         `json:"sourceStore"`
+	Bundle       string         `json:"bundle"`
+	ProductId    string         `json:"productId"`
+	BundleName   string         `json:"bundleName"`
+	Tags         []StoreTag     `json:"tags"`
 	Icon         string         `json:"icon"`
 	Status       DownloadStatus `json:"status"`
 	Received     int64          `json:"received"`
@@ -47,13 +58,18 @@ type LibraryItem struct {
 type LibraryPage = Page[LibraryItem]
 
 type LibraryVersion struct {
-	Id         string `json:"id"`
-	Version    string `json:"version"`
-	MinimumOs  string `json:"minimumOs"`
-	ReleasedAt string `json:"releasedAt"`
-	Size       int64  `json:"size"`
-	CreatedAt  string `json:"createdAt"`
-	CanManage  bool   `json:"canManage"`
+	Id          string        `json:"id"`
+	Name        string        `json:"name"`
+	Bundle      string        `json:"bundle"`
+	Icon        string        `json:"icon"`
+	Source      PackageSource `json:"source"`
+	SourceStore string        `json:"sourceStore"`
+	Version     string        `json:"version"`
+	MinimumOs   string        `json:"minimumOs"`
+	ReleasedAt  string        `json:"releasedAt"`
+	Size        int64         `json:"size"`
+	CreatedAt   string        `json:"createdAt"`
+	CanManage   bool          `json:"canManage"`
 }
 
 type LibraryVersionsRequest struct {
@@ -62,10 +78,11 @@ type LibraryVersionsRequest struct {
 }
 
 type LibraryVersionGroup struct {
-	Id       string           `json:"id"`
-	Name     string           `json:"name"`
-	Icon     string           `json:"icon"`
-	Versions []LibraryVersion `json:"versions"`
+	Id        string           `json:"id"`
+	ProductId string           `json:"productId"`
+	Name      string           `json:"name"`
+	Icon      string           `json:"icon"`
+	Versions  []LibraryVersion `json:"versions"`
 }
 
 type LibraryVersionsResult struct {
@@ -124,15 +141,22 @@ type SinfDetails struct {
 }
 
 type CodeSignDetails struct {
-	Status                 CodeSignStatus    `json:"status"`
-	Integrity              CodeSignIntegrity `json:"integrity"`
-	Signer                 string            `json:"signer"`
-	Issuer                 string            `json:"issuer"`
-	TeamId                 string            `json:"teamId"`
-	Identifier             string            `json:"identifier"`
-	HasCodeResources       bool              `json:"hasCodeResources"`
-	HasProvisioningProfile bool              `json:"hasProvisioningProfile"`
-	HasPreEncryptHashes    bool              `json:"hasPreEncryptHashes"`
+	Status                 CodeSignStatus          `json:"status"`
+	Integrity              CodeSignIntegrity       `json:"integrity"`
+	Signature              PreflightSignature      `json:"signature"`
+	Signer                 string                  `json:"signer"`
+	Issuer                 string                  `json:"issuer"`
+	TeamId                 string                  `json:"teamId"`
+	Identifier             string                  `json:"identifier"`
+	HasCodeResources       bool                    `json:"hasCodeResources"`
+	HasProvisioningProfile bool                    `json:"hasProvisioningProfile"`
+	ProfileType            ProvisioningProfileType `json:"profileType"`
+	ProfileDeviceCount     int                     `json:"profileDeviceCount"`
+	ProfileExpiresAt       string                  `json:"profileExpiresAt"`
+	ProfileExpired         bool                    `json:"profileExpired"`
+	CertExpiresAt          string                  `json:"certExpiresAt"`
+	CertExpired            bool                    `json:"certExpired"`
+	HasPreEncryptHashes    bool                    `json:"hasPreEncryptHashes"`
 }
 
 type FairPlayStatus struct {
@@ -178,6 +202,13 @@ type PackageDetails struct {
 	AppId        string           `json:"appId"`
 	Source       PackageSource    `json:"source"`
 	SourceStore  string           `json:"sourceStore"`
+	ProductId    string           `json:"productId"`
+	ProductName  string           `json:"productName"`
+	ProductIcon  string           `json:"productIcon"`
+	Country      string           `json:"country"`
+	Categories   []StoreCategory  `json:"categories"`
+	Tags         []StoreTag       `json:"tags"`
+	BundleTags   []StoreTag       `json:"bundleTags,omitempty"`
 	Name         string           `json:"name"`
 	Bundle       string           `json:"bundle"`
 	Developer    string           `json:"developer"`

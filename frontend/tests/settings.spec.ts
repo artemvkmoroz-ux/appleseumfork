@@ -29,7 +29,7 @@ for (const width of [375, 1_280]) {
         }),
       ).toBe(true)
     }
-    await expect(page.locator('.field-help')).toHaveCount(7)
+    await expect(page.locator('.field-help')).toHaveCount(8)
     await page.getByRole('button', { name: 'Справка: Локаль', exact: true }).click()
     const help = page.getByRole('dialog', { name: 'Локаль', exact: true })
     await expect(help).toContainText('BCP 47')
@@ -52,11 +52,11 @@ for (const width of [375, 768, 1_280]) {
         json: {
           readOnly: false,
           settings: { ...devicePlatform, ...settings },
-          defaults: { ...devicePlatform, ...defaults },
           models: deviceModels,
           osVersions: deviceVersions,
           id: '00000000-0000-4000-8000-000000000001',
           guid: '000000000000',
+          machineName: 'Orpheseum’s MacBook Pro',
           model: 'MacBookPro18,1',
           osVersion: 'fixture',
           clientVersion: 'fixture',
@@ -88,7 +88,9 @@ for (const width of [375, 768, 1_280]) {
         .locator('.device-field')
         .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top))
       expect(Math.max(...fields) - Math.min(...fields)).toBeLessThanOrEqual(1)
-      expect((await page.locator('.settings-panel .panel').boundingBox())!.height).toBeLessThan(700)
+      expect(
+        (await page.locator('.settings-panel .panel').first().boundingBox())!.height,
+      ).toBeLessThan(700)
     }
     await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
     await expect(page.locator('.settings-panel form')).toHaveAttribute('aria-busy', 'false')
@@ -115,22 +117,25 @@ for (const width of [375, 1_280]) {
     let settings = { ...defaults },
       writes = 0,
       identity = 1
-    await page.route('**/api/admin/device{,/defaults}', (route) => {
-      if (route.request().method() !== 'GET') {
-        const next =
-          route.request().method() === 'PUT' ? route.request().postDataJSON() : { ...defaults }
+    await page.route('**/api/admin/device{,/reset}', (route) => {
+      if (route.request().method() === 'PUT') {
+        const next = route.request().postDataJSON()
         if (next.model !== settings.model) identity++
         settings = next
+        writes++
+      } else if (route.request().method() === 'POST') {
+        identity++
+        settings = { ...defaults }
         writes++
       }
       return route.fulfill({
         json: {
           settings,
-          defaults,
           models: deviceModels,
           osVersions: deviceVersions,
           id: `00000000-0000-4000-8000-00000000000${identity}`,
           guid: `00000000000${identity}`,
+          machineName: 'Orpheseum’s MacBook Pro',
           model: settings.model,
           osVersion: settings.osVersion,
           clientVersion: 'Configurator 2.21',
@@ -156,10 +161,15 @@ for (const width of [375, 1_280]) {
     await dialog.getByRole('option').click()
     await page.waitForFunction(() => !history.state?.modal)
     expect(writes).toBe(0)
+    await expect(
+      page.getByRole('button', { name: 'Вернуть штатные настройки', exact: true }),
+    ).toHaveCount(0)
+    await expect(page.locator('.device-footer p')).toHaveCount(0)
     await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
     const warning = page.getByRole('dialog', { name: 'Сменить модель устройства?', exact: true })
     await expect(warning).toContainText('новые идентификаторы устройства')
     await expect(warning).toContainText('двухфакторной аутентификации')
+    await expect(warning).not.toContainText('Каталог и скачанные IPA')
     expect(writes).toBe(0)
     await warning.getByRole('button', { name: 'Отмена', exact: true }).click()
     await expect(warning).toHaveCount(0)
@@ -178,26 +188,24 @@ for (const width of [375, 1_280]) {
       locale: 'en-US',
       timeZone: 'UTC',
     })
-    const restore = page.getByRole('dialog', { name: 'Вернуть штатные настройки', exact: true })
-    await page.getByRole('button', { name: 'Вернуть штатные настройки', exact: true }).click()
-    await expect(restore).toBeVisible()
-    await expect(restore).toContainText('новые идентификаторы устройства')
-    await expect(restore).toContainText('данные проверки запросов')
-    await expect(restore).toContainText('двухфакторной аутентификации')
-    await expect(restore).toContainText('Версия macOS: macOS 26.5')
-    await expect(restore).toContainText(
-      deviceModels.find((model) => model.id === defaults.model)!.name,
-    )
+    const resetDialog = page.getByRole('dialog', { name: 'Создать новое устройство', exact: true })
+    await page.getByRole('button', { name: 'Создать новое устройство', exact: true }).click()
+    await expect(resetDialog).toBeVisible()
+    await expect(resetDialog).toContainText('сбросятся к штатным')
+    await expect(resetDialog).toContainText('данные проверки запросов')
+    await expect(resetDialog).toContainText('двухфакторной аутентификации')
+    await expect(resetDialog).not.toContainText('Каталог и скачанные IPA')
+    await expect(resetDialog).not.toContainText('распознает')
     expect(writes).toBe(1)
-    await restore.getByRole('button', { name: 'Отмена', exact: true }).click()
+    await resetDialog.getByRole('button', { name: 'Отмена', exact: true }).click()
     await page.waitForFunction(() => !history.state?.modal)
     expect(writes).toBe(1)
     await page.reload()
     await expect(os).toHaveText('macOS 15.7')
-    await chooseOption(page, 'Модель', 'Mac17,3')
+    await chooseOption(page, 'Модель', 'MacBook Air (13″, M5, 2026)')
     await expect(os).toHaveText('macOS 27.2')
     expect(
-      await os.locator('span').evaluate((node) => {
+      await os.locator('.choice-label > span').evaluate((node) => {
         const range = document.createRange()
         range.selectNodeContents(node)
         return range.getClientRects().length
@@ -214,11 +222,14 @@ for (const width of [375, 1_280]) {
     await dialog.getByRole('option', { name: 'macOS 26.5', exact: true }).click()
     await expect(page.getByText('Configurator 2.21', { exact: true })).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-    await page.getByRole('button', { name: 'Вернуть штатные настройки', exact: true }).click()
-    await restore.getByRole('button', { name: 'Вернуть', exact: true }).click()
+    await page.getByRole('button', { name: 'Создать новое устройство', exact: true }).click()
+    await resetDialog.getByRole('button', { name: 'Создать', exact: true }).click()
     await expect(page.locator('.settings-panel form')).toHaveAttribute('aria-busy', 'false')
     expect(settings).toEqual(defaults)
     expect(identity).toBe(3)
+    await expect(
+      page.getByText('00000000-0000-4000-8000-000000000003', { exact: true }),
+    ).toBeVisible()
     // An OS-only update keeps the identity and needs no destructive confirmation.
     await chooseOption(page, 'Версия macOS', '27.2')
     await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
@@ -226,22 +237,6 @@ for (const width of [375, 1_280]) {
     expect(identity).toBe(3)
     expect(settings.osVersion).toBe('27.2')
     expect(writes).toBe(3)
-    // OS compatibility is also shown before restoring defaults, without claiming
-    // the unchanged model will replace the identity.
-    await page.getByRole('button', { name: 'Вернуть штатные настройки', exact: true }).click()
-    await expect(restore).toContainText('Версия macOS: macOS 26.5')
-    await expect(restore).not.toContainText('новые идентификаторы')
-    expect(writes).toBe(3)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
-    await restore.getByRole('button', { name: 'Отмена', exact: true }).click()
-    await page.waitForFunction(() => !history.state?.modal)
-    expect(writes).toBe(3)
-    await page.getByRole('button', { name: 'Вернуть штатные настройки', exact: true }).click()
-    await restore.getByRole('button', { name: 'Вернуть', exact: true }).click()
-    await expect(page.locator('.settings-panel form')).toHaveAttribute('aria-busy', 'false')
-    expect(settings).toEqual(defaults)
-    expect(identity).toBe(3)
-    expect(writes).toBe(4)
   })
 }
 
@@ -276,11 +271,11 @@ test('settings keep saved values outside the lists and help remains available wh
     route.fulfill({
       json: {
         settings: { ...devicePlatform, ...settings },
-        defaults: { ...devicePlatform, ...settings },
         models: deviceModels,
         osVersions: deviceVersions,
         id: '00000000-0000-4000-8000-000000000001',
         guid: '000000000000',
+        machineName: 'Orpheseum’s MacBook Pro',
         model: 'MacBookPro18,1',
         osVersion: 'fixture',
         clientVersion: 'fixture',
@@ -426,11 +421,11 @@ for (const width of [375, 1_280]) {
       return route.fulfill({
         json: {
           settings,
-          defaults: { ...devicePlatform, locale: 'en-US', timeZone: 'UTC' },
           models: deviceModels,
           osVersions: deviceVersions,
           id: '00000000-0000-4000-8000-000000000001',
           guid: '000000000001',
+          machineName: 'Orpheseum’s MacBook Pro',
           clientVersion: 'Configurator 2.21',
           amdProvisioned: true,
         },
@@ -441,7 +436,7 @@ for (const width of [375, 1_280]) {
       await expect(page.getByRole('button', { name: label, exact: true })).toBeEnabled()
     await expect(
       page.getByRole('button', { name: 'Вернуть штатные настройки', exact: true }),
-    ).toBeDisabled()
+    ).toHaveCount(0)
     await chooseOption(page, 'Версия macOS', '27.2')
     await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -482,11 +477,11 @@ for (const width of [320, 375, 1_280]) {
             locale: 'en-US',
             timeZone: 'America/Argentina/ComodRivadavia',
           },
-          defaults: { ...devicePlatform, locale: 'en-US', timeZone: 'UTC' },
           models: deviceModels,
           osVersions: deviceVersions,
           id: '00000000-0000-4000-8000-000000000001',
           guid: '000000000001',
+          machineName: 'Orpheseum’s MacBook Pro',
           clientVersion: 'Configurator 2.21',
           amdProvisioned: true,
         },

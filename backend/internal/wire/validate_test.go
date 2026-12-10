@@ -65,3 +65,15 @@ func TestFiltersBelongToTheirList(t *testing.T) {
 		t.Fatal("ids not checked by their list")
 	}
 }
+
+func TestValidLocalizedTextRejectsDuplicateCaseKeys(t *testing.T) {
+	if err := validLocalizedText(map[string]string{"en": "Banking", "EN": "Finance"}, maxNameLength); err == nil {
+		t.Fatal("expected duplicate case-variant language keys to fail")
+	}
+	if err := validLocalizedText(map[string]string{"en": "Banking", " en ": "Banking"}, maxNameLength); err == nil {
+		t.Fatal("expected duplicate whitespace-variant language keys to fail")
+	}
+	if err := validLocalizedText(map[string]string{"en": "Banking", "ru": "Банки"}, maxNameLength); err != nil {
+		t.Fatalf("expected valid localized text to pass, got %v", err)
+	}
+}

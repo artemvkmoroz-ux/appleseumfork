@@ -1,6 +1,8 @@
 package api
 
 import (
+	"cmp"
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +14,8 @@ import (
 	"github.com/hyperion-cs/appleseum/applekit/hosting"
 	"github.com/hyperion-cs/appleseum/applekit/ipa"
 
+	"appleseum/backend/internal/artwork"
+	"appleseum/backend/internal/db"
 	"appleseum/backend/internal/fault"
 	"appleseum/backend/internal/rawlog"
 	"appleseum/backend/internal/sharing"
@@ -96,6 +100,46 @@ func deliveryFailure(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
+func (a *Server) manifestTitle(ctx context.Context, file db.HostedFile, lang string) string {
+	var productName string
+	if meta, ok := a.resolveStoreBundle(ctx, file.Source, file.SourceStore, file.Bundle); ok && meta.ProductId != "" && meta.ProductName != "" {
+		productName = meta.ProductName
+	} else if file.Source == wire.PackageSourceStore {
+		productName = file.DisplayName
+	}
+	productName = strings.TrimSpace(productName)
+	bundleName := strings.TrimSpace(file.Name)
+	if productName != "" && bundleName != "" && !strings.EqualFold(productName, bundleName) {
+		if lang == "ru" {
+			return productName + " (отображается как: " + bundleName + ")"
+		}
+		return productName + " (displayed as: " + bundleName + ")"
+	}
+	return cmp.Or(productName, bundleName)
+}
+
+func (a *Server) resolveHostedIconPath(ctx context.Context, file db.HostedFile) string {
+	if meta, ok := a.resolveStoreBundle(ctx, file.Source, file.SourceStore, file.Bundle); ok {
+		if meta.ProductId != "" && meta.ProductIconName != "" {
+			if path, err := a.store.IconFile(ctx, meta.StoreId, meta.ProductIconName); err == nil {
+				return path
+			}
+		}
+		if meta.BundleIconName != "" {
+			if path, err := a.store.IconFile(ctx, meta.StoreId, meta.BundleIconName); err == nil {
+				return path
+			}
+		}
+	}
+	if artwork.ValidName(file.Icon) {
+		path := a.db.IconPath(file.Icon)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+	}
+	return ""
+}
+
 func (a *Server) manifest(w http.ResponseWriter, r *http.Request) {
 	id, isManifest := strings.CutSuffix(r.PathValue("manifest"), ".plist")
 	if !isManifest || !wire.Uuid(id) {
@@ -106,8 +150,9 @@ func (a *Server) manifest(w http.ResponseWriter, r *http.Request) {
 	if !valid {
 		return
 	}
+	a.ensureStoreProjections(r.Context())
 	unlock := a.library.LockFilesRead()
-	apps, packages, err := sharing.Manifest(r.Context(), a.db, id)
+	apps, files, packages, err := sharing.Manifest(r.Context(), a.db, id)
 	unlock()
 	// Only a traced GET belongs to an installation attempt; HEAD probes do not.
 	finish, delivered := func(bool) {}, false
@@ -115,8 +160,15 @@ func (a *Server) manifest(w http.ResponseWriter, r *http.Request) {
 		finish = a.progress.Manifest(id, trace, packages)
 	}
 	defer func() { finish(delivered) }()
-	for i := range apps {
-		apps[i].Path = tracedPath(apps[i].Path, trace)
+	if err == nil {
+		lang := manifestRequestLang(r)
+		for i, file := range files {
+			apps[i].Metadata.Name = a.manifestTitle(r.Context(), file, lang)
+			apps[i].Path = tracedPath(apps[i].Path, trace)
+			if a.resolveHostedIconPath(r.Context(), file) != "" {
+				apps[i].IconPath = sharing.IconPath(id, file.Id)
+			}
+		}
 	}
 	var body []byte
 	if err == nil {
@@ -137,7 +189,12 @@ func (a *Server) manifest(w http.ResponseWriter, r *http.Request) {
 
 func (a *Server) sharedFile(w http.ResponseWriter, r *http.Request) {
 	share := r.PathValue("share")
-	file, isIpa := strings.CutSuffix(r.PathValue("file"), ".ipa")
+	rawFile := r.PathValue("file")
+	if file, isPng := strings.CutSuffix(rawFile, ".png"); isPng {
+		a.sharedIcon(w, r, share, file)
+		return
+	}
+	file, isIpa := strings.CutSuffix(rawFile, ".ipa")
 	if !isIpa || !wire.Uuid(share) || !wire.Uuid(file) {
 		http.NotFound(w, r)
 		return
@@ -175,6 +232,43 @@ func (a *Server) sharedFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, file+".ipa", modTime, content)
+}
+
+func (a *Server) sharedIcon(w http.ResponseWriter, r *http.Request, share, file string) {
+	if !wire.Uuid(share) || !wire.Uuid(file) {
+		http.NotFound(w, r)
+		return
+	}
+	a.ensureStoreProjections(r.Context())
+	defer a.library.LockFilesRead()()
+	hosted, err := a.db.HostedPackage(r.Context(), share, file)
+	if err != nil {
+		rawlog.Log("delivery icon lookup error=%s", rawlog.Error(err))
+		deliveryFailure(w, r, err)
+		return
+	}
+	iconPath := a.resolveHostedIconPath(r.Context(), hosted)
+	if iconPath == "" {
+		http.NotFound(w, r)
+		return
+	}
+	content, err := os.Open(iconPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			http.NotFound(w, r)
+		} else {
+			deliveryFailure(w, r, err)
+		}
+		return
+	}
+	defer content.Close()
+	info, err := content.Stat()
+	if err != nil {
+		deliveryFailure(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	http.ServeContent(w, r, file+".png", info.ModTime(), content)
 }
 
 func openServedIpa(path string, sinfs map[string][]byte) (io.ReadSeekCloser, time.Time, int64, error) {

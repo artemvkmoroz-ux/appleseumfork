@@ -3,8 +3,8 @@ package product
 const (
 	Name            = "appleseum"
 	DisplayName     = "Appleseum"
-	Tagline         = "Your apps are here"
-	TaglineRu       = "Ваши приложения здесь"
+	Tagline         = "The apps you need are here"
+	TaglineRu       = "Нужные приложения здесь"
 	RepositoryUrl   = "https://github.com/hyperion-cs/appleseum"
 	DefHttpPort     = "8080"
 	DefManifestPort = "8443"
@@ -12,7 +12,7 @@ const (
 
 // Release builds override Version and Commit with -ldflags -X.
 var (
-	Version = "1.0.0"
+	Version = "0.0.0"
 	Commit  = ""
 )
 

@@ -37,7 +37,7 @@ type Apple interface {
 
 // FairPlayFetcher is optionally implemented by Apple backends that support FairPlay machine authorization.
 type FairPlayFetcher interface {
-	FetchFairPlayKeys(ctx context.Context, device *applekit.Authenticator, session Session, machineName string) (applekit.FairPlayAccountKeys, error)
+	FetchFairPlayKeys(ctx context.Context, device *applekit.Authenticator, session Session) (applekit.FairPlayAccountKeys, error)
 }
 
 // AppleKit talks to Apple.
@@ -59,12 +59,12 @@ func (AppleKit) Open(device *applekit.Authenticator, identity db.Identity, secre
 	return client, err
 }
 
-func (AppleKit) FetchFairPlayKeys(ctx context.Context, device *applekit.Authenticator, session Session, machineName string) (applekit.FairPlayAccountKeys, error) {
+func (AppleKit) FetchFairPlayKeys(ctx context.Context, device *applekit.Authenticator, session Session) (applekit.FairPlayAccountKeys, error) {
 	client, ok := session.(*applekit.Client)
 	if !ok {
 		return applekit.FairPlayAccountKeys{}, applekit.ErrSessionExpired
 	}
-	return device.FetchFairPlayKeys(ctx, client, machineName)
+	return device.FetchFairPlayKeys(ctx, client, "")
 }
 
 // Register saves what a live session changed in its device's registration.

@@ -3,6 +3,7 @@ import { useTimeoutFn } from '@vueuse/core'
 import { computed, onMounted, ref, watch } from 'vue'
 import { apiErrorCode } from '../api/errors.ts'
 import { api } from '../api/http.ts'
+import { matchesSearch, prepareSearchQuery } from '../api/searchNorm.ts'
 import type { DrmKeyExport, DrmKeyList, DrmKeySource, DrmKeySummary, State } from '../api/types.ts'
 import { useAlive, useLatest } from '../composables/lifetime.ts'
 import { useAction } from '../composables/useAction.ts'
@@ -66,21 +67,21 @@ function sourceText(source: DrmKeySource) {
 }
 
 const filtered = computed(() => {
-  const needle = query.value.trim().toLowerCase()
-  if (!needle) return items.value
-  return items.value.filter((item) => {
-    const haystack = [
-      item.label,
-      item.dsid,
-      item.userHex,
-      '0x' + item.userHex,
-      item.keyIds.join(', '),
-      sourceText(item.source),
-    ]
-      .join(' ')
-      .toLowerCase()
-    return haystack.includes(needle)
-  })
+  const q = prepareSearchQuery(query.value)
+  if (!q.norm) return items.value
+  return items.value.filter((item) =>
+    matchesSearch(
+      [
+        item.label,
+        item.dsid,
+        item.userHex,
+        '0x' + item.userHex,
+        ...item.keyIds,
+        sourceText(item.source),
+      ],
+      q,
+    ),
+  )
 })
 
 function compareDsid(a: string, b: string): number {
@@ -129,6 +130,10 @@ const someFilteredSelected = computed(
   () => filtered.value.some((item) => selected.value.has(item.dsid)) && !allFilteredSelected.value,
 )
 const selectedItems = computed(() => items.value.filter((item) => selected.value.has(item.dsid)))
+
+watch(query, () => {
+  pager.pageIndex.value = 0
+})
 
 watch(items, (list) => {
   const valid = new Set(list.map((item) => item.dsid))
@@ -308,7 +313,7 @@ onMounted(() => {
       :pagination="pager.pagination(loading || busy)"
       :loading="loading && !items.length"
       :empty="!loading && !filtered.length"
-      :empty-text="query.trim() ? t.emptySearch : t.drmKeyringEmpty"
+      :empty-text="prepareSearchQuery(query).norm ? t.emptySearch : t.drmKeyringEmpty"
       @sort="changeSort"
       @toggle-all="toggleAll"
       @page-size="pager.choosePageSize"
@@ -404,7 +409,7 @@ onMounted(() => {
         :direction="direction"
         :error="error"
         :busy="busy"
-        :searching="!!query.trim()"
+        :searching="Boolean(prepareSearchQuery(query).norm)"
         :rows="filtered.length"
         :selected="selected.size"
         @sort="changeSort"
@@ -489,9 +494,6 @@ onMounted(() => {
 .drm-heading p {
   margin: var(--s1) 0 0;
   font-size: var(--sm);
-}
-.drm-panel :deep(th.drm-account) {
-  width: 28%;
 }
 .drm-panel :deep(th.drm-dsid) {
   width: 18%;

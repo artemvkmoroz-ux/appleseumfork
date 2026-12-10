@@ -1,4 +1,12 @@
 // Downloads, IPA import and library actions.
+function ruDevices(count: number): string {
+  const mod10 = count % 10
+  const mod100 = count % 100
+  if (mod10 === 1 && mod100 !== 11) return 'устройство'
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return 'устройства'
+  return 'устройств'
+}
+
 export const ru = {
   librarySections: 'Раздел загрузок',
   libraryFiles: 'Файлы',
@@ -27,7 +35,7 @@ export const ru = {
     'Файлы будут удалены с этого сервера. Приложения, уже установленные на iPhone/iPad, затронуты не будут.',
   waiting: 'В очереди',
   downloading: 'Загружается',
-  failed: 'Не удалось',
+  failed: 'Не удалось скачать',
   canceled: 'Отменено',
   appDetails: 'Детали приложения',
   detailsLoading: 'Анализируем приложение…',
@@ -39,7 +47,7 @@ export const ru = {
   detailsSize: 'Размер',
   detailsAdded: 'Скачано',
   detailsSource: 'Источник',
-  detailsSourceAppStore: 'AppStore',
+  detailsSourceAppStore: 'App Store',
   detailsSourceStore: 'Appleseum Store',
   detailsSourceImport: 'Импортировано вручную',
   retryDownload: 'Повторить загрузку',
@@ -50,7 +58,6 @@ export const ru = {
     `Из ${total} выбранных готово к экспорту ${ready} шт. Незавершённые и неудачные загрузки не попадут в экспорт.`,
   shareReadyOnly: 'Всё равно раздать',
   exportReadyOnly: 'Всё равно экспортировать',
-  moreVersions: (count: number) => `и ещё ${count} шт.`,
   chooseVersion: 'Выбор версии',
   chooseVersions: 'Выбор версий',
   latestVersions: 'Самые свежие',
@@ -77,6 +84,20 @@ export const ru = {
   detailsBytes: (count: number) => `${count} Б`,
   detailsCodeSignAppStore: 'Подписано Apple App Store',
   detailsCodeSignDeveloper: 'Подписано сертификатом разработчика / Enterprise',
+  detailsCodeSignEnterprise: 'Корпоративный сертификат (Enterprise In-House)',
+  detailsCodeSignAdHoc: 'Сборка Ad Hoc',
+  detailsCodeSignAdHocDevices: (count: number) =>
+    `Сборка Ad Hoc (${count} ${ruDevices(count)} в профиле)`,
+  detailsCodeSignDevelopment: 'Сборка для разработки (Development)',
+  detailsCodeSignDevelopmentDevices: (count: number) =>
+    `Сборка для разработки (${count} ${ruDevices(count)} в профиле)`,
+  detailsCodeSignAppStoreUpload: 'Сборка для App Store Connect (не для прямой установки)',
+  detailsCodeSignTestFlight: 'Бета-сборка TestFlight',
+  detailsCodeSignNoProfile: 'Сертификат разработчика без профиля (provisioning profile)',
+  detailsCodeSignProfileUntil: (date: string) => `Профиль до ${date}`,
+  detailsCodeSignProfileExpired: (date: string) => `Профиль истёк ${date}`,
+  detailsCodeSignCertUntil: (date: string) => `Сертификат до ${date}`,
+  detailsCodeSignCertExpired: (date: string) => `Сертификат истёк ${date}`,
   detailsCodeSignSelfSigned: 'Самоподписанный/сторонний сертификат',
   detailsCodeSignInvalid: 'Подпись повреждена или неверна',
   detailsCodeSignUnsigned: 'Без подписи кода',
@@ -233,7 +254,7 @@ export const en: typeof ru = {
     'Files will be deleted from this server. Apps already installed on your iPhone/iPad will not be affected.',
   waiting: 'Queued',
   downloading: 'Transferring',
-  failed: 'Failed',
+  failed: 'Download failed',
   canceled: 'Canceled',
   appDetails: 'App details',
   detailsLoading: 'Inspecting app…',
@@ -260,7 +281,6 @@ export const en: typeof ru = {
       : `${ready} of ${total} selected items are ready to export. Incomplete and failed downloads will be skipped.`,
   shareReadyOnly: 'Host ready only',
   exportReadyOnly: 'Export ready only',
-  moreVersions: (count: number) => `and ${count} more`,
   chooseVersion: 'Choose version',
   chooseVersions: 'Choose versions',
   latestVersions: 'Latest versions',
@@ -288,6 +308,20 @@ export const en: typeof ru = {
   detailsBytes: (count: number) => `${count} B`,
   detailsCodeSignAppStore: 'Signed by Apple App Store',
   detailsCodeSignDeveloper: 'Signed by Apple Developer / Enterprise',
+  detailsCodeSignEnterprise: 'Enterprise certificate (In-House)',
+  detailsCodeSignAdHoc: 'Ad Hoc build',
+  detailsCodeSignAdHocDevices: (count: number) =>
+    `Ad Hoc build (${count} ${count === 1 ? 'device' : 'devices'} in profile)`,
+  detailsCodeSignDevelopment: 'Development build',
+  detailsCodeSignDevelopmentDevices: (count: number) =>
+    `Development build (${count} ${count === 1 ? 'device' : 'devices'} in profile)`,
+  detailsCodeSignAppStoreUpload: 'App Store Connect upload build (not for direct install)',
+  detailsCodeSignTestFlight: 'TestFlight beta build',
+  detailsCodeSignNoProfile: 'Developer certificate without provisioning profile',
+  detailsCodeSignProfileUntil: (date: string) => `Profile until ${date}`,
+  detailsCodeSignProfileExpired: (date: string) => `Profile expired ${date}`,
+  detailsCodeSignCertUntil: (date: string) => `Certificate until ${date}`,
+  detailsCodeSignCertExpired: (date: string) => `Certificate expired ${date}`,
   detailsCodeSignSelfSigned: 'Self-signed/third-party certificate',
   detailsCodeSignInvalid: 'Code signature is invalid or corrupted',
   detailsCodeSignUnsigned: 'Unsigned',

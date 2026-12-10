@@ -295,17 +295,11 @@ func (r *MdnsResponder) sendGoodbye() {
 
 func (r *MdnsResponder) broadcastRecords(ifaces []mdnsInterface, ttl uint32) {
 	for _, item := range ifaces {
-		v4Ips, v6Ips := splitIpFamilies(item.ips)
-		if r.v4 != nil && len(v4Ips) > 0 {
-			if pkt, err := buildMdnsResponse(r.wireName, v4Ips, ttl, true); err == nil {
-				r.sendV4(item, pkt)
-			}
+		pkt, err := buildMdnsResponse(r.wireName, item.ips, ttl, true)
+		if err != nil {
+			continue
 		}
-		if r.v6 != nil && len(v6Ips) > 0 {
-			if pkt, err := buildMdnsResponse(r.wireName, v6Ips, ttl, true); err == nil {
-				r.sendV6(item, pkt)
-			}
-		}
+		r.sendOnInterface(item, pkt, hasIpv4(item.ips), hasIpv6(item.ips))
 	}
 }
 
@@ -369,24 +363,13 @@ func (r *MdnsResponder) handlePacket(packet []byte, ifIndex int, srcAddr *net.UD
 	if !ok {
 		return
 	}
-	var answerIps []netip.Addr
-	for _, ip := range target.ips {
-		if (ip.Is4() && query.wantA) || (ip.Is6() && query.wantAaaa) {
-			answerIps = append(answerIps, ip)
-		}
-	}
-	if srcAddr != nil && srcAddr.Port != 0 && srcAddr.Port != mdnsPort {
-		response, err := buildMdnsLegacyUnicastResponse(query, r.wireName, answerIps)
-		if err == nil {
-			r.sendUnicast(srcAddr, response, viaIpv4)
-		}
+	legacyUnicast := srcAddr != nil && srcAddr.Port != 0 && srcAddr.Port != mdnsPort
+	response, ok := buildMdnsQueryReply(query, r.wireName, target.ips, legacyUnicast)
+	if !ok {
 		return
 	}
-	if len(answerIps) == 0 {
-		return
-	}
-	response, err := buildMdnsResponse(r.wireName, answerIps, mdnsRecordTtl, true)
-	if err != nil {
+	if legacyUnicast {
+		r.sendUnicast(srcAddr, response, viaIpv4)
 		return
 	}
 	r.sendOnInterface(target, response, viaIpv4, !viaIpv4)
@@ -640,17 +623,6 @@ func udpSourceIp(addr net.Addr) netip.Addr {
 		parsed = parsed.WithZone(udp.Zone)
 	}
 	return parsed
-}
-
-func splitIpFamilies(ips []netip.Addr) (v4, v6 []netip.Addr) {
-	for _, ip := range ips {
-		if ip.Is4() {
-			v4 = append(v4, ip)
-		} else if ip.Is6() {
-			v6 = append(v6, ip)
-		}
-	}
-	return v4, v6
 }
 
 func hasIpv4(ips []netip.Addr) bool {

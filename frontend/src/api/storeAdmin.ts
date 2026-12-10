@@ -1,15 +1,19 @@
 import { ApiError } from './errors.ts'
 import { api, request } from './http.ts'
+import { matchesSearch, prepareSearchQuery } from './searchNorm.ts'
 import {
   type LibraryItem,
   type LibraryPage,
   type StoreAddEvent,
   type StoreAddOptions,
   type StoreAddStage,
-  type StoreAppUpdateRequest,
+  type StoreBundleUpdateRequest,
+  type StoreCategorySaveRequest,
   type StoreCheckResult,
+  type StoreIconUploadResult,
   type StoreList,
   type StoreOverview,
+  type StoreProductSaveRequest,
   type StorePublishResult,
   type StoreRepoRef,
   type StoreTagSaveRequest,
@@ -21,7 +25,7 @@ import { attachment } from './upload.ts'
 
 const maxStoreEventLength = 1_048_576
 
-export type StoreIpaProgressStage = 'transferring' | 'checking' | StoreAddStage
+type StoreIpaProgressStage = 'transferring' | 'checking' | StoreAddStage
 
 export interface StoreIpaProgress {
   stage: StoreIpaProgressStage
@@ -38,6 +42,10 @@ function storeBase(owner: string, repo: string) {
 
 function uploadQuery(opts: Partial<StoreAddOptions>): string {
   const params = new URLSearchParams()
+  if (opts.productId?.trim()) params.set('productId', opts.productId.trim())
+  if (opts.country?.trim()) params.set('country', opts.country.trim().toLowerCase())
+  const categoryIds = (opts.categoryIds ?? []).map((id) => id.trim()).filter(Boolean)
+  if (categoryIds.length) params.set('categoryIds', categoryIds.join(','))
   const tagIds = (opts.tagIds ?? []).map((id) => id.trim()).filter(Boolean)
   if (tagIds.length) params.set('tagIds', tagIds.join(','))
   if (opts.allowSameVersion) params.set('allowSameVersion', '1')
@@ -91,14 +99,15 @@ export function syncStore(owner: string, repo: string): Promise<StoreOverview> {
   return api.post<StoreOverview>(storeBase(owner, repo) + '/sync')
 }
 
-export async function pushDraft(
+async function openPushStream(
+  method: 'GET' | 'POST',
   owner: string,
   repo: string,
   onProgress?: (progress: StoreIpaProgress) => void,
   signal?: AbortSignal,
 ): Promise<StoreOverview> {
   const response = await request<ReadableStream<Uint8Array>>(
-    'POST',
+    method,
     storeBase(owner, repo) + '/push',
     {
       signal,
@@ -107,6 +116,24 @@ export async function pushDraft(
     },
   )
   return readStoreAddStream(response.headers as Record<string, unknown>, response.data, onProgress)
+}
+
+export function pushDraft(
+  owner: string,
+  repo: string,
+  onProgress?: (progress: StoreIpaProgress) => void,
+  signal?: AbortSignal,
+): Promise<StoreOverview> {
+  return openPushStream('POST', owner, repo, onProgress, signal)
+}
+
+export function watchPush(
+  owner: string,
+  repo: string,
+  onProgress?: (progress: StoreIpaProgress) => void,
+  signal?: AbortSignal,
+): Promise<StoreOverview> {
+  return openPushStream('GET', owner, repo, onProgress, signal)
 }
 
 export function checkLibraryIpa(
@@ -337,10 +364,6 @@ export async function addUploadIpa(
       }
       const line = text.slice(consumed, newline)
       consumed = newline + 1
-      if (line.length > maxStoreEventLength) {
-        streamError = new ApiError('error')
-        return
-      }
       try {
         const next = parseStoreAddLine(line, onProgress)
         if (next) overview = next
@@ -352,10 +375,6 @@ export async function addUploadIpa(
     if (flush && consumed < text.length) {
       const tail = text.slice(consumed)
       consumed = text.length
-      if (tail.length > maxStoreEventLength) {
-        streamError = new ApiError('error')
-        return
-      }
       try {
         const next = parseStoreAddLine(tail, onProgress)
         if (next) overview = next
@@ -421,6 +440,42 @@ export function removeVersion(
   )
 }
 
+export async function uploadIcon(
+  owner: string,
+  repo: string,
+  blob: Blob,
+): Promise<StoreIconUploadResult> {
+  const response = await request<StoreIconUploadResult>('POST', `${storeBase(owner, repo)}/icons`, {
+    body: blob,
+    headers: { 'Content-Type': blob.type || 'image/png' },
+  })
+  return response.data
+}
+
+export function saveCategory(
+  owner: string,
+  repo: string,
+  req: StoreCategorySaveRequest,
+): Promise<StoreOverview> {
+  return api.post<StoreOverview>(storeBase(owner, repo) + '/categories', req)
+}
+
+export function deleteCategory(owner: string, repo: string, id: string): Promise<StoreOverview> {
+  return api.delete<StoreOverview>(`${storeBase(owner, repo)}/categories/${encodeURIComponent(id)}`)
+}
+
+export function saveProduct(
+  owner: string,
+  repo: string,
+  req: StoreProductSaveRequest,
+): Promise<StoreOverview> {
+  return api.post<StoreOverview>(storeBase(owner, repo) + '/products', req)
+}
+
+export function deleteProduct(owner: string, repo: string, id: string): Promise<StoreOverview> {
+  return api.delete<StoreOverview>(`${storeBase(owner, repo)}/products/${encodeURIComponent(id)}`)
+}
+
 export function saveTag(
   owner: string,
   repo: string,
@@ -433,15 +488,25 @@ export function deleteTag(owner: string, repo: string, tagId: string): Promise<S
   return api.delete<StoreOverview>(`${storeBase(owner, repo)}/tags/${encodeURIComponent(tagId)}`)
 }
 
-export function updateApp(
+export function updateBundle(
   owner: string,
   repo: string,
   bundleId: string,
-  req: StoreAppUpdateRequest,
+  req: StoreBundleUpdateRequest,
 ): Promise<StoreOverview> {
   return api.put<StoreOverview>(
-    `${storeBase(owner, repo)}/apps/${encodeURIComponent(bundleId)}`,
+    `${storeBase(owner, repo)}/bundles/${encodeURIComponent(bundleId)}`,
     req,
+  )
+}
+
+export function deleteBundle(
+  owner: string,
+  repo: string,
+  bundleId: string,
+): Promise<StoreOverview> {
+  return api.delete<StoreOverview>(
+    `${storeBase(owner, repo)}/bundles/${encodeURIComponent(bundleId)}`,
   )
 }
 
@@ -464,11 +529,6 @@ export async function listReadyLibraryItems(
   )
   const done = page.items.filter((item) => item.status === 'done')
   if (!trimmed || runeCount >= minSearchLength) return done
-  const needle = trimmed.toLowerCase()
-  return done.filter(
-    (item) =>
-      item.name.toLowerCase().includes(needle) ||
-      item.appId.toLowerCase().includes(needle) ||
-      item.version.toLowerCase().includes(needle),
-  )
+  const q = prepareSearchQuery(trimmed)
+  return done.filter((item) => matchesSearch([item.name, item.appId, item.version], q))
 }

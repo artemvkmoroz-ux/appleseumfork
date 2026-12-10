@@ -18,8 +18,8 @@ func DeviceProfile(p applekit.DeviceProfile) wire.DeviceProfile {
 	models, versions := applekit.DeviceModels(), applekit.MacOsVersions()
 	profile := wire.DeviceProfile{
 		Models: make([]wire.DeviceModel, len(models)), OsVersions: make([]wire.MacOsVersion, len(versions)),
-		Settings: DeviceSettings(p.Settings), Defaults: DeviceSettings(p.Defaults),
-		Id: p.Id, Guid: p.Guid, ClientVersion: p.ClientVersion,
+		Settings: DeviceSettings(p.Settings),
+		Id:       p.Id, Guid: p.Guid, MachineName: p.MachineName, ClientVersion: p.ClientVersion,
 	}
 	for i, m := range models {
 		profile.Models[i] = wire.DeviceModel{Id: m.Id, Name: m.Name, MinOs: m.MinOs, MaxOs: m.MaxOs}

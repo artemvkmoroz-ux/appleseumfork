@@ -15,18 +15,6 @@ const (
 	versionOrderSql = "released_at DESC, CASE WHEN version_id GLOB '[0-9]*' AND version_id NOT GLOB '*[^0-9]*' THEN CAST(version_id AS INTEGER) ELSE 0 END DESC, created_at DESC, id DESC"
 )
 
-func (s Scope) groupKeySql(alias string) string {
-	p := ""
-	if alias != "" {
-		p = alias + "."
-	}
-	base := "CASE WHEN " + p + "bundle!='' THEN 'b:'||" + p + "bundle WHEN " + p + "app_id>0 THEN 'a:'||" + p + "app_id ELSE 'p:'||" + p + "id END"
-	if s.Public && !s.SharedLibrary {
-		return p + "account_id||':'||(" + base + ")"
-	}
-	return base
-}
-
 var librarySorts = map[string]sortKey{
 	"name":      {expr: "name COLLATE APP_TEXT"},
 	"status":    {expr: "status"},
@@ -36,21 +24,24 @@ var librarySorts = map[string]sortKey{
 	"createdAt": {expr: "created_at"},
 }
 
-func libraryGroupedCte(scope Scope, mine bool, search string) (string, []any) {
+func (d *Db) libraryGroupedCte(scope Scope, mine bool, search string) (string, []any) {
 	readyWhere, readyArgs := scope.readyFilter(mine)
-	readyWhere, readyArgs = searchFilter(packageSearch, readyWhere, readyArgs, search)
+	readyWhere, readyArgs = d.librarySearchFilter(readyWhere, readyArgs, search)
 	transferWhere, transferArgs := scope.transferFilter()
-	transferWhere, transferArgs = searchFilter(packageSearch, transferWhere, transferArgs, search)
+	transferWhere, transferArgs = d.librarySearchFilter(transferWhere, transferArgs, search)
 
-	groupKey := scope.groupKeySql("")
+	groupKey, groupArgs := d.groupKeyExpr(scope, "")
+	displayName, nameArgs := d.storeDisplayNameExpr("")
+	prodId, prodArgs := d.storeProductIdExpr("")
 	cte := `WITH visible_ready AS (
-  SELECT id,account_id,app_id,name,shown_version,minimum_os,released_at,size,created_at,version_id,source,
+  SELECT id,account_id,app_id,(` + displayName + `) AS name,name AS bundle_name,shown_version,minimum_os,released_at,size,created_at,version_id,source,source_store,bundle,
+   (` + prodId + `) AS product_id,
    (` + groupKey + `) AS group_key,
    (? OR account_id=?) AS can_manage
   FROM ready_packages ` + readyWhere + `
  ),
  ranked_ready AS (
-  SELECT id,account_id,app_id,name,shown_version,minimum_os,released_at,size,source,
+  SELECT id,account_id,app_id,name,bundle_name,shown_version,minimum_os,released_at,size,source,source_store,bundle,product_id,
    MAX(created_at) OVER (PARTITION BY group_key) AS created_at,
    MAX(can_manage) OVER (PARTITION BY group_key) AS can_manage,
    COUNT(*) OVER (PARTITION BY group_key) AS version_count,
@@ -59,35 +50,37 @@ func libraryGroupedCte(scope Scope, mine bool, search string) (string, []any) {
   FROM visible_ready
  ),
  grouped_library AS (
-  SELECT id,account_id,app_id,name,shown_version AS version,minimum_os,released_at,size,created_at,
+  SELECT id,account_id,app_id,name,bundle_name,shown_version AS version,minimum_os,released_at,size,created_at,
    'done' AS status,size AS received,size AS total,0 AS speed,'' AS error,
-   can_manage,version_count,group_key,source
+   can_manage,version_count,group_key,source,source_store,bundle,product_id
   FROM ranked_ready WHERE rn=1
   UNION ALL
-  SELECT id,account_id,app_id,name,'','','',total,created_at,
+  SELECT id,account_id,app_id,(` + displayName + `) AS name,name AS bundle_name,'','','',total,created_at,
    status,received,total,speed,error,
-   (? OR account_id=?) AS can_manage,1 AS version_count,'t:'||id AS group_key,source
+   (? OR account_id=?) AS can_manage,1 AS version_count,'t:'||id AS group_key,source,source_store,bundle,(` + prodId + `) AS product_id
   FROM transfers ` + transferWhere + `
  )`
 	args := slices.Concat(
+		nameArgs, prodArgs, groupArgs,
 		[]any{scope.ManagesAll(), scope.Owner}, readyArgs,
-		[]any{scope.ManagesAll(), scope.Owner}, transferArgs,
+		nameArgs,
+		[]any{scope.ManagesAll(), scope.Owner}, prodArgs, transferArgs,
 	)
 	return cte, args
 }
 
 func (d *Db) Library(ctx context.Context, scope Scope, q Query) (wire.LibraryPage, error) {
-	cte, cteArgs := libraryGroupedCte(scope, q.Mine, q.Search)
+	cte, cteArgs := d.libraryGroupedCte(scope, q.Mine, q.Search)
 	page, err := readPage(ctx, d.conn, list{
 		cte:     cte,
 		cteArgs: cteArgs,
-		columns: "id,app_id,name,version,minimum_os,released_at,version_count,size,created_at,status,received,total,speed,error," +
+		columns: "id,app_id,name,bundle_name,version,minimum_os,released_at,version_count,size,created_at,status,received,total,speed,error," +
 			scope.packageIconSql("grouped_library") + "," +
-			"can_manage",
+			"can_manage,source,source_store,bundle,product_id",
 		source: "grouped_library", where: "WHERE 1=1", sorts: librarySorts,
 	}, q, func(item *wire.LibraryItem) ([]any, *string) {
-		return []any{&item.Id, &item.AppId, &item.Name, &item.Version, &item.MinimumOs, &item.ReleasedAt, &item.VersionCount,
-			&item.Size, &item.CreatedAt, &item.Status, &item.Received, &item.Total, &item.Speed, &item.Error, &item.Icon, &item.CanManage}, &item.Cursor
+		return []any{&item.Id, &item.AppId, &item.Name, &item.BundleName, &item.Version, &item.MinimumOs, &item.ReleasedAt, &item.VersionCount,
+			&item.Size, &item.CreatedAt, &item.Status, &item.Received, &item.Total, &item.Speed, &item.Error, &item.Icon, &item.CanManage, &item.Source, &item.SourceStore, &item.Bundle, &item.ProductId}, &item.Cursor
 	})
 	d.terminalMu.Lock()
 	defer d.terminalMu.Unlock()
@@ -116,22 +109,24 @@ func (d *Db) LibrarySelection(ctx context.Context, scope Scope, input wire.Selec
 	f := input.Filter
 	where, args := scope.libraryFilter(f != nil && f.Mine)
 	if f != nil {
-		where, args = searchFilter(packageSearch, where, args, f.Query)
+		where, args = d.librarySearchFilter(where, args, f.Query)
 	} else {
 		where += " AND id IN (SELECT value FROM json_each(?))"
 		args = append(args, jsonArray[string](input.Ids))
 	}
+	groupSql, groupArgs := d.groupKeyExpr(scope, "r")
 	query := "SELECT id,app_id,status,account_id,source," +
-		"CASE WHEN status='done' THEN COALESCE((SELECT " + scope.groupKeySql("r") + " FROM ready_packages r WHERE r.id=library.id),'') ELSE '' END " +
+		"CASE WHEN status='done' THEN COALESCE((SELECT " + groupSql + " FROM ready_packages r WHERE r.id=library.id),'') ELSE '' END " +
 		"FROM library " + where + " ORDER BY id"
+	allArgs := slices.Concat(groupArgs, args)
 	if bounded {
 		query += " LIMIT ?"
-		args = append(args, wire.MaxSelectionSize+1)
+		allArgs = append(allArgs, wire.MaxSelectionSize+1)
 	}
 	entries, err := collect(ctx, d.conn, func(row scanner) (LibraryEntry, error) {
 		var e LibraryEntry
 		return e, row.Scan(&e.Id, &e.AppId, &e.Status, &e.Owner, &e.Source, &e.GroupKey)
-	}, query, args...)
+	}, query, allArgs...)
 	switch {
 	case err != nil:
 		return nil, err
@@ -172,7 +167,7 @@ func (d *Db) collectGroupedSelection(ctx context.Context, query string, args []a
 // LibraryGroupedSelection resolves a selection against grouped library rows.
 func (d *Db) LibraryGroupedSelection(ctx context.Context, scope Scope, input wire.Selection, bounded bool) ([]GroupedLibraryEntry, error) {
 	if f := input.Filter; f != nil {
-		cte, cteArgs := libraryGroupedCte(scope, f.Mine, f.Query)
+		cte, cteArgs := d.libraryGroupedCte(scope, f.Mine, f.Query)
 		query := cte + " SELECT id,app_id,status,account_id,source,group_key,can_manage,version_count FROM grouped_library ORDER BY id"
 		return d.collectGroupedSelection(ctx, query, cteArgs, bounded, -1)
 	}
@@ -181,7 +176,7 @@ func (d *Db) LibraryGroupedSelection(ctx context.Context, scope Scope, input wir
 	where, args := scope.libraryFilter(false)
 	where += " AND id IN (SELECT value FROM json_each(?))"
 	args = append(args, jsonArray[string](input.Ids))
-	groupSql := scope.groupKeySql("")
+	groupSql, groupArgs := d.groupKeyExpr(scope, "")
 	cte := `WITH selected AS (
   SELECT id,app_id,status,account_id,source FROM library ` + where + `
  ),
@@ -205,8 +200,8 @@ func (d *Db) LibraryGroupedSelection(ctx context.Context, scope Scope, input wir
  ORDER BY s.id`
 	allArgs := slices.Concat(
 		args,
-		readyArgs,
-		[]any{scope.ManagesAll(), scope.Owner}, readyArgs,
+		groupArgs, readyArgs,
+		groupArgs, []any{scope.ManagesAll(), scope.Owner}, readyArgs, groupArgs,
 		[]any{scope.ManagesAll(), scope.Owner},
 	)
 	return d.collectGroupedSelection(ctx, query, allArgs, bounded, len(input.Ids))
@@ -231,9 +226,9 @@ func (d *Db) SelectReadyEntries(ctx context.Context, scope Scope, input wire.Sel
 // PackageVersions returns all visible ready versions belonging to the same app group as id.
 func (d *Db) PackageVersions(ctx context.Context, scope Scope, mine bool, id string) ([]wire.LibraryVersion, error) {
 	var groupKey string
-	groupSql := scope.groupKeySql("")
+	groupSql, groupArgs := d.groupKeyExpr(scope, "")
 	readyWhere, readyArgs := scope.readyFilter(false)
-	if err := d.conn.QueryRowContext(ctx, "SELECT "+groupSql+" FROM ready_packages "+readyWhere+" AND id=?", append(readyArgs, id)...).Scan(&groupKey); err != nil {
+	if err := d.conn.QueryRowContext(ctx, "SELECT "+groupSql+" FROM ready_packages "+readyWhere+" AND id=?", slices.Concat(groupArgs, readyArgs, []any{id})...).Scan(&groupKey); err != nil {
 		return nil, found(err)
 	}
 	list := func(onlyMine bool) ([]wire.LibraryVersion, error) {
@@ -241,11 +236,12 @@ func (d *Db) PackageVersions(ctx context.Context, scope Scope, mine bool, id str
 		return collect(ctx, d.conn, func(row scanner) (wire.LibraryVersion, error) {
 			var v wire.LibraryVersion
 			var owner string
-			err := row.Scan(&v.Id, &v.Version, &v.MinimumOs, &v.ReleasedAt, &v.Size, &v.CreatedAt, &owner)
+			err := row.Scan(&v.Id, &v.Name, &v.Bundle, &v.Version, &v.MinimumOs, &v.ReleasedAt, &v.Size, &v.CreatedAt, &v.Source, &v.SourceStore, &v.Icon, &owner)
 			v.CanManage = scope.Owns(owner)
 			return v, err
-		}, "SELECT id,shown_version,minimum_os,released_at,size,created_at,account_id FROM ready_packages "+
-			listWhere+" AND ("+groupSql+")=? ORDER BY "+versionOrderSql, append(listArgs, groupKey)...)
+		}, "SELECT id,name,bundle,shown_version,minimum_os,released_at,size,created_at,source,source_store,"+
+			scope.packageIconSql("ready_packages")+",account_id FROM ready_packages "+
+			listWhere+" AND ("+groupSql+")=? ORDER BY "+versionOrderSql, slices.Concat(listArgs, groupArgs, []any{groupKey})...)
 	}
 	versions, err := list(mine)
 	if err == nil && mine && !slices.ContainsFunc(versions, func(v wire.LibraryVersion) bool { return v.Id == id }) {
@@ -264,7 +260,7 @@ func (d *Db) PackageVersions(ctx context.Context, scope Scope, mine bool, id str
 // LibraryVersionGroups returns all visible ready versions for the app groups named by ids,
 // preserving the input ID order and deduplicating repeated groups.
 func (d *Db) LibraryVersionGroups(ctx context.Context, scope Scope, mine bool, ids []string) ([]wire.LibraryVersionGroup, error) {
-	groupSql := scope.groupKeySql("")
+	groupSql, groupArgs := d.groupKeyExpr(scope, "")
 	readyWhere, readyArgs := scope.readyFilter(false)
 	idsJson := jsonArray[string](ids)
 	type resolvedTarget struct {
@@ -273,7 +269,7 @@ func (d *Db) LibraryVersionGroups(ctx context.Context, scope Scope, mine bool, i
 	targets, err := collect(ctx, d.conn, func(row scanner) (resolvedTarget, error) {
 		var t resolvedTarget
 		return t, row.Scan(&t.id, &t.groupKey)
-	}, "SELECT id,("+groupSql+") FROM ready_packages "+readyWhere+" AND id IN (SELECT value FROM json_each(?))", append(readyArgs, idsJson)...)
+	}, "SELECT id,("+groupSql+") FROM ready_packages "+readyWhere+" AND id IN (SELECT value FROM json_each(?))", slices.Concat(groupArgs, readyArgs, []any{idsJson})...)
 	if err != nil {
 		return nil, err
 	}
@@ -296,26 +292,30 @@ func (d *Db) LibraryVersionGroups(ctx context.Context, scope Scope, mine bool, i
 		}
 	}
 
+	displayNameSql, nameArgs := d.storeDisplayNameExpr("")
+	prodIdSql, prodArgs := d.storeProductIdExpr("")
 	grouped := make(map[string]*wire.LibraryVersionGroup, len(groupKeys))
 	loadRows := func(onlyMine bool, keys []string) error {
 		listWhere, listArgs := scope.readyFilter(onlyMine)
-		query := "SELECT id,name,shown_version,minimum_os,released_at,size,created_at,account_id,(" + groupSql + ")," +
+		query := "SELECT id,(" + displayNameSql + "),name,bundle,shown_version,minimum_os,released_at,size,created_at,account_id,source,source_store,(" + prodIdSql + "),(" + groupSql + ")," +
 			scope.packageIconSql("ready_packages") + " " +
 			"FROM ready_packages " + listWhere + " AND (" + groupSql + ") IN (SELECT value FROM json_each(?)) ORDER BY " + versionOrderSql
-		allArgs := append(listArgs, jsonArray[string](keys))
+		allArgs := slices.Concat(nameArgs, prodArgs, groupArgs, listArgs, groupArgs, []any{jsonArray[string](keys)})
 
 		type versionRow struct {
-			groupKey string
-			name     string
-			icon     string
-			version  wire.LibraryVersion
+			groupKey    string
+			displayName string
+			productId   string
+			icon        string
+			version     wire.LibraryVersion
 		}
 		rows, err := collect(ctx, d.conn, func(row scanner) (versionRow, error) {
 			var vr versionRow
 			var owner string
-			err := row.Scan(&vr.version.Id, &vr.name, &vr.version.Version, &vr.version.MinimumOs, &vr.version.ReleasedAt,
-				&vr.version.Size, &vr.version.CreatedAt, &owner, &vr.groupKey, &vr.icon)
+			err := row.Scan(&vr.version.Id, &vr.displayName, &vr.version.Name, &vr.version.Bundle, &vr.version.Version, &vr.version.MinimumOs, &vr.version.ReleasedAt,
+				&vr.version.Size, &vr.version.CreatedAt, &owner, &vr.version.Source, &vr.version.SourceStore, &vr.productId, &vr.groupKey, &vr.icon)
 			vr.version.CanManage = scope.Owns(owner)
+			vr.version.Icon = vr.icon
 			return vr, err
 		}, query, allArgs...)
 		if err != nil {
@@ -324,10 +324,14 @@ func (d *Db) LibraryVersionGroups(ctx context.Context, scope Scope, mine bool, i
 		for _, r := range rows {
 			g, ok := grouped[r.groupKey]
 			if !ok {
-				g = &wire.LibraryVersionGroup{Name: r.name, Icon: r.icon, Versions: []wire.LibraryVersion{}}
+				gIcon := r.icon
+				if r.productId != "" {
+					gIcon = ""
+				}
+				g = &wire.LibraryVersionGroup{ProductId: r.productId, Name: r.displayName, Icon: gIcon, Versions: []wire.LibraryVersion{}}
 				grouped[r.groupKey] = g
 			}
-			if g.Icon == "" && r.icon != "" {
+			if g.ProductId == "" && g.Icon == "" && r.icon != "" {
 				g.Icon = r.icon
 			}
 			g.Versions = append(g.Versions, r.version)
@@ -364,14 +368,17 @@ func (d *Db) LibraryVersionGroups(ctx context.Context, scope Scope, mine bool, i
 
 type ExportRecord struct {
 	Id, Name, Version, Icon string
+	Source                  wire.PackageSource
+	SourceStore             string
+	Bundle                  string
 	AppId                   int64
 }
 
 func (d *Db) ExportRecords(ctx context.Context, ids []string) ([]ExportRecord, error) {
 	return collect(ctx, d.conn, func(row scanner) (ExportRecord, error) {
 		var r ExportRecord
-		return r, row.Scan(&r.Id, &r.AppId, &r.Name, &r.Version, &r.Icon)
-	}, "SELECT id,app_id,name,shown_version,COALESCE((SELECT icon FROM app_assets a WHERE a.account_id=ready_packages.account_id AND a.app_id=ready_packages.app_id),'') FROM ready_packages WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id", jsonArray[string](ids))
+		return r, row.Scan(&r.Id, &r.AppId, &r.Name, &r.Version, &r.Source, &r.SourceStore, &r.Bundle, &r.Icon)
+	}, "SELECT id,app_id,name,shown_version,source,source_store,bundle,COALESCE((SELECT icon FROM app_assets a WHERE a.account_id=ready_packages.account_id AND a.app_id=ready_packages.app_id),'') FROM ready_packages WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id", jsonArray[string](ids))
 }
 
 // DeletePackages removes published files unless a share includes one of them.
@@ -490,15 +497,15 @@ func (d *Db) ReadyPackages(ctx context.Context, scope Scope, search string, limi
 		limit = 1_000
 	}
 	args = append(args, limit)
-	query := "SELECT id,app_id,name,shown_version,minimum_os,released_at,size,created_at," +
+	query := "SELECT id,app_id,name,shown_version,minimum_os,released_at,size,created_at,source," +
 		scope.packageIconSql("ready_packages") + " " +
 		"FROM ready_packages " + where +
-		" ORDER BY name COLLATE APP_TEXT, " + versionOrderSql + " LIMIT ?"
+		" ORDER BY created_at DESC, id DESC LIMIT ?"
 	return collect(ctx, d.conn, func(row scanner) (wire.LibraryItem, error) {
 		var item wire.LibraryItem
 		err := row.Scan(
 			&item.Id, &item.AppId, &item.Name, &item.Version, &item.MinimumOs,
-			&item.ReleasedAt, &item.Size, &item.CreatedAt, &item.Icon,
+			&item.ReleasedAt, &item.Size, &item.CreatedAt, &item.Source, &item.Icon,
 		)
 		item.VersionCount = 1
 		item.Status = wire.Done

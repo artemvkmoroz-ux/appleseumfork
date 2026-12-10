@@ -82,6 +82,22 @@ func ValidateDeviceRecord(d DeviceRecord) error {
 	return err
 }
 
+// MergeIdmsProvisioning copies newly provisioned IdMS state onto dst when the device
+// identity matches and dst does not already hold an equal or newer generation.
+func MergeIdmsProvisioning(dst *DeviceRecord, src DeviceRecord) bool {
+	if dst == nil || dst.Uuid == [16]byte{} || dst.Uuid != src.Uuid ||
+		len(src.Idms) == 0 || src.IdmsGeneration < idmsProvisioningGeneration {
+		return false
+	}
+	if len(dst.Idms) > 0 && dst.IdmsGeneration >= src.IdmsGeneration {
+		return false
+	}
+	dst.Idms = bytes.Clone(src.Idms)
+	dst.IdmsGeneration = src.IdmsGeneration
+	dst.Routing = src.Routing
+	return true
+}
+
 type installation struct {
 	Version        int
 	Uuid           [16]byte `json:"UUID"`

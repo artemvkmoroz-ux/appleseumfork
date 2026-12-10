@@ -598,8 +598,8 @@ for (const width of [375, 1_280]) {
     ]) {
       const row = page.locator('tbody tr').filter({ has: page.getByText(name!, { exact: true }) })
       await expect(row.locator('.version-cell')).toHaveText(expected!)
-      await expect(row.locator('.mobile-only.app-meta')).toContainText(expected!)
-      if (width < 600) await expect(row.locator('.mobile-only.app-meta')).toBeVisible()
+      await expect(row.locator('.library-mobile-details')).toContainText(expected!)
+      if (width < 600) await expect(row.locator('.library-mobile-details')).toBeVisible()
       else await expect(row.locator('.version-cell')).toBeVisible()
     }
     expect(await page.locator('#app').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
@@ -724,19 +724,10 @@ for (const width of [375, 1_280]) {
 }
 
 test('remembers the selected available source across reloads', async ({ page }) => {
-  await fakeApi(page)
+  await fakeApi(page, true, false, false, false, false, null)
   await page.goto('/available')
-  const appStoreButton = page.getByRole('button', { name: 'AppStore', exact: true })
+  const appStoreButton = page.getByRole('button', { name: 'App Store', exact: true })
   const storeButton = page.getByRole('button', { name: 'Appleseum Store', exact: true })
-  await expect(appStoreButton).toHaveAttribute('aria-pressed', 'true')
-
-  await storeButton.click()
-  await expect(storeButton).toHaveAttribute('aria-pressed', 'true')
-  expect(await page.evaluate(() => localStorage.getItem('appleseum.catalogSection'))).toBe('store')
-
-  await page.goto('/downloads')
-  await page.reload()
-  await page.locator('nav.tabs a[href="/available"]').click()
   await expect(storeButton).toHaveAttribute('aria-pressed', 'true')
 
   await appStoreButton.click()
@@ -745,6 +736,15 @@ test('remembers the selected available source across reloads', async ({ page }) 
     'appstore',
   )
 
+  await page.goto('/downloads')
   await page.reload()
+  await page.locator('nav.tabs a[href="/available"]').click()
   await expect(appStoreButton).toHaveAttribute('aria-pressed', 'true')
+
+  await storeButton.click()
+  await expect(storeButton).toHaveAttribute('aria-pressed', 'true')
+  expect(await page.evaluate(() => localStorage.getItem('appleseum.catalogSection'))).toBe('store')
+
+  await page.reload()
+  await expect(storeButton).toHaveAttribute('aria-pressed', 'true')
 })

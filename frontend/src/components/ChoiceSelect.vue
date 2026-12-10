@@ -7,7 +7,7 @@ import Popover from './Popover.vue'
 const props = defineProps<{
   id?: string
   label: string
-  options: ReadonlyArray<{ value: string; label: string; detail?: string }>
+  options: ReadonlyArray<{ value: string; label: string; detail?: string; keywords?: string }>
   disabled?: boolean
   clearValue?: string
   summary?: string

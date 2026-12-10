@@ -39,6 +39,18 @@ func TestParseOptions(t *testing.T) {
 	if _, err := parseOptions([]string{"-h"}); !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("help = %v", err)
 	}
+	o, err = parseOptions([]string{"--version"})
+	if err != nil || !o.version {
+		t.Fatalf("version options = %+v, %v", o, err)
+	}
+	if _, err := parseOptions([]string{"--version", "extra"}); err == nil {
+		t.Fatal("parseOptions accepted --version with positional argument")
+	}
+	for _, args := range [][]string{{"--version", "--public"}, {"--version", "--http", "8080"}} {
+		if _, err := parseOptions(args); err == nil {
+			t.Fatalf("parseOptions(%q) accepted --version with other flags", args)
+		}
+	}
 	o, err = parseOptions([]string{"--localhost-resolver=nip"})
 	if err != nil || o.resolver != "nip" {
 		t.Fatalf("nip options = %+v, %v", o, err)

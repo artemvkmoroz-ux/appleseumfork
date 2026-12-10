@@ -26,6 +26,7 @@ import (
 	"appleseum/backend/internal/sharing"
 	"appleseum/backend/internal/storeadmin"
 	"appleseum/backend/internal/storeclient"
+	"appleseum/backend/internal/updatecheck"
 )
 
 const (
@@ -41,6 +42,8 @@ type Config struct {
 	StoreAdminService *storeadmin.Service
 	// StoreClient fetches public store catalogs and downloads store IPAs.
 	StoreClient *storeclient.Service
+	// UpdateChecker checks GitHub for newer releases.
+	UpdateChecker *updatecheck.Service
 	// Install describes the addresses installation links may use.
 	Install hosting.Config
 	// Web holds the built interface; nil serves the API only.
@@ -59,6 +62,7 @@ type Server struct {
 	debug      *debuglog.Service
 	storeAdmin *storeadmin.Service
 	store      *storeclient.Service
+	updates    *updatecheck.Service
 	limiter    *Limiter
 	mux        *http.ServeMux
 	routes     []route
@@ -71,7 +75,7 @@ type Server struct {
 }
 
 func New(cfg Config, registry *session.Registry, s *db.Db, lib *library.Service, debug *debuglog.Service, limiter *Limiter) *Server {
-	a := &Server{cfg: cfg, registry: registry, db: s, library: lib, debug: debug, storeAdmin: cfg.StoreAdminService, store: cfg.StoreClient, limiter: limiter, mux: http.NewServeMux()}
+	a := &Server{cfg: cfg, registry: registry, db: s, library: lib, debug: debug, storeAdmin: cfg.StoreAdminService, store: cfg.StoreClient, updates: cfg.UpdateChecker, limiter: limiter, mux: http.NewServeMux()}
 	a.routes = a.table()
 	for _, rt := range a.routes {
 		a.mux.HandleFunc(rt.pattern, func(w http.ResponseWriter, r *http.Request) { a.serve(w, r, rt) })

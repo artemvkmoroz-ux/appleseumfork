@@ -22,6 +22,8 @@ const (
 	administrator
 	// debugging: the journal, when the server runs with it.
 	debugging
+	// operator: anyone locally, or only the service account in public mode.
+	operator
 )
 
 const (
@@ -39,7 +41,7 @@ func (a access) allows(actor session.Actor) error {
 	switch {
 	case a == reader && !actor.Library(), a == owner && !actor.SignedIn:
 		return fault.SignInRequired
-	case a == hiddenReader && !actor.Library(), a == administrator && actor.Service:
+	case a == hiddenReader && !actor.Library(), a == administrator && actor.Service, a == operator && actor.Public && !actor.Service:
 		return fault.NotFound
 	}
 	return nil
@@ -60,6 +62,7 @@ func (a *Server) table() []route {
 	routes := []route{
 		{"GET /api/health", Read, anyone, noKey, out(http.StatusOK, a.health)},
 		{"GET /api/state", Read, anyone, noKey, out(http.StatusOK, a.state)},
+		{"GET /api/update", Read, operator, noKey, out(http.StatusOK, a.updateStatus)},
 		{"PUT /api/preferences", Action, anyone, noKey, in(http.StatusOK, a.savePreferences)},
 		{"PUT /api/table-settings/catalog", Action, anyone, noKey, in(http.StatusOK, a.saveCatalogView)},
 		{"PUT /api/table-settings/store", Action, anyone, noKey, in(http.StatusOK, a.saveStoreView)},
@@ -125,32 +128,38 @@ func (a *Server) table() []route {
 		routes = append(routes,
 			route{"GET /api/admin/device", Read, administrator, noKey, out(http.StatusOK, a.device)},
 			route{"PUT /api/admin/device", Action, administrator, noKey, in(http.StatusOK, a.saveDevice)},
-			route{"POST /api/admin/device/defaults", Action, administrator, noKey, out(http.StatusOK, a.restoreDevice)},
 			route{"POST /api/admin/device/reset", Action, administrator, noKey, out(http.StatusOK, a.resetDevice)},
 		)
 	}
 	if a.cfg.StoreAdmin && !a.cfg.Public {
 		routes = append(routes,
-			route{"GET /api/store-admin/library", Read, reader, noKey, out(http.StatusOK, a.storeAdminLibrary)},
-			route{"GET /api/store-admin/stores", Read, reader, noKey, out(http.StatusOK, a.storeAdminList)},
-			route{"POST /api/store-admin/stores", Action, reader, noKey, in(http.StatusCreated, a.storeAdminAddStore)},
-			route{"DELETE /api/store-admin/stores/{owner}/{repo}", Action, reader, noKey, out(http.StatusNoContent, a.storeAdminRemoveStore)},
-			route{"GET /api/store-admin/stores/{owner}/{repo}", Read, reader, noKey, out(http.StatusOK, a.storeAdminOverview)},
-			route{"PUT /api/store-admin/stores/{owner}/{repo}/token", Action, reader, noKey, in(http.StatusOK, a.storeAdminSetToken)},
-			route{"DELETE /api/store-admin/stores/{owner}/{repo}/token", Action, reader, noKey, out(http.StatusNoContent, a.storeAdminDeleteToken)},
-			route{"POST /api/store-admin/stores/{owner}/{repo}/token/check", Action, reader, noKey, out(http.StatusOK, a.storeAdminCheckToken)},
-			route{"POST /api/store-admin/stores/{owner}/{repo}/sync", Action, reader, noKey, out(http.StatusOK, a.storeAdminSync)},
-			route{"GET /api/store-admin/stores/{owner}/{repo}/icons/{name}", Read, reader, noKey, raw(a.storeAdminIcon, nil)},
-			route{"POST /api/store-admin/stores/{owner}/{repo}/check/library/{id}", Read, reader, noKey, out(http.StatusOK, a.storeAdminCheckLibrary)},
-			route{"POST /api/store-admin/stores/{owner}/{repo}/add/library/{id}", Action, reader, noKey, raw(a.storeAdminAddLibrary, wire.StoreAddOptions{}, wire.StoreOverview{}, wire.StoreAddEvent{})},
-			route{"POST /api/store-admin/stores/{owner}/{repo}/check/upload", Read, reader, noKey, raw(a.storeAdminCheckUpload, nil, wire.StoreCheckResult{})},
-			route{"POST /api/store-admin/stores/{owner}/{repo}/add/upload", Action, reader, noKey, raw(a.storeAdminAddUpload, nil, wire.StoreOverview{}, wire.StoreAddEvent{})},
-			route{"DELETE /api/store-admin/stores/{owner}/{repo}/versions/{bundleId}/{cdHash}", Action, reader, noKey, out(http.StatusOK, a.storeAdminRemoveVersion)},
-			route{"POST /api/store-admin/stores/{owner}/{repo}/tags", Action, reader, noKey, in(http.StatusOK, a.storeAdminSaveTag)},
-			route{"DELETE /api/store-admin/stores/{owner}/{repo}/tags/{id}", Action, reader, noKey, out(http.StatusOK, a.storeAdminDeleteTag)},
-			route{"PUT /api/store-admin/stores/{owner}/{repo}/apps/{bundleId}", Action, reader, noKey, in(http.StatusOK, a.storeAdminUpdateApp)},
-			route{"POST /api/store-admin/stores/{owner}/{repo}/push", Action, reader, noKey, raw(a.storeAdminPushDraft, nil, wire.StoreOverview{}, wire.StoreAddEvent{})},
-			route{"POST /api/store-admin/stores/{owner}/{repo}/publish", Action, reader, noKey, out(http.StatusOK, a.storeAdminPublish)},
+			route{"GET /api/store-admin/library", Read, reader, noKey, storeAdminOut(a, http.StatusOK, a.storeAdminLibrary)},
+			route{"GET /api/store-admin/stores", Read, reader, noKey, storeAdminOut(a, http.StatusOK, a.storeAdminList)},
+			route{"POST /api/store-admin/stores", Action, reader, noKey, storeAdminIn(a, http.StatusCreated, a.storeAdminAddStore)},
+			route{"DELETE /api/store-admin/stores/{owner}/{repo}", Action, reader, noKey, storeAdminRepoOut(a, http.StatusNoContent, a.storeAdminRemoveStore)},
+			route{"GET /api/store-admin/stores/{owner}/{repo}", Read, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminOverview)},
+			route{"PUT /api/store-admin/stores/{owner}/{repo}/token", Action, reader, noKey, storeAdminRepoIn(a, http.StatusOK, a.storeAdminSetToken)},
+			route{"DELETE /api/store-admin/stores/{owner}/{repo}/token", Action, reader, noKey, storeAdminRepoOut(a, http.StatusNoContent, a.storeAdminDeleteToken)},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/token/check", Action, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminCheckToken)},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/sync", Action, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminSync)},
+			route{"GET /api/store-admin/stores/{owner}/{repo}/icons/{name}", Read, reader, noKey, storeAdminRepoRaw(a, a.storeAdminIcon, nil)},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/check/library/{id}", Read, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminCheckLibrary)},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/add/library/{id}", Action, reader, noKey, storeAdminRepoRaw(a, a.storeAdminAddLibrary, wire.StoreAddOptions{}, wire.StoreOverview{}, wire.StoreAddEvent{})},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/check/upload", Read, reader, noKey, storeAdminRepoRaw(a, a.storeAdminCheckUpload, nil, wire.StoreCheckResult{})},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/add/upload", Action, reader, noKey, storeAdminRepoRaw(a, a.storeAdminAddUpload, nil, wire.StoreOverview{}, wire.StoreAddEvent{})},
+			route{"DELETE /api/store-admin/stores/{owner}/{repo}/versions/{bundleId}/{cdHash}", Action, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminRemoveVersion)},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/icons", Action, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminUploadIcon)},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/categories", Action, reader, noKey, storeAdminRepoIn(a, http.StatusOK, a.storeAdminSaveCategory)},
+			route{"DELETE /api/store-admin/stores/{owner}/{repo}/categories/{id}", Action, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminDeleteCategory)},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/products", Action, reader, noKey, storeAdminRepoIn(a, http.StatusOK, a.storeAdminSaveProduct)},
+			route{"DELETE /api/store-admin/stores/{owner}/{repo}/products/{id}", Action, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminDeleteProduct)},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/tags", Action, reader, noKey, storeAdminRepoIn(a, http.StatusOK, a.storeAdminSaveTag)},
+			route{"DELETE /api/store-admin/stores/{owner}/{repo}/tags/{id}", Action, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminDeleteTag)},
+			route{"PUT /api/store-admin/stores/{owner}/{repo}/bundles/{bundleId}", Action, reader, noKey, storeAdminRepoIn(a, http.StatusOK, a.storeAdminUpdateBundle)},
+			route{"DELETE /api/store-admin/stores/{owner}/{repo}/bundles/{bundleId}", Action, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminDeleteBundle)},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/push", Action, reader, noKey, storeAdminRepoRaw(a, a.storeAdminPushDraft, nil, wire.StoreOverview{}, wire.StoreAddEvent{})},
+			route{"GET /api/store-admin/stores/{owner}/{repo}/push", Read, reader, noKey, storeAdminRepoRaw(a, a.storeAdminWatchPush, nil, wire.StoreOverview{}, wire.StoreAddEvent{})},
+			route{"POST /api/store-admin/stores/{owner}/{repo}/publish", Action, reader, noKey, storeAdminRepoOut(a, http.StatusOK, a.storeAdminPublish)},
 		)
 	}
 	return routes

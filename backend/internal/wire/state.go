@@ -99,6 +99,14 @@ type ServiceLogin struct {
 	Service bool `json:"service"`
 }
 
+// UpdateStatus reports whether a newer official release is available.
+type UpdateStatus struct {
+	Available      bool   `json:"available"`
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	PublishedAt    string `json:"publishedAt"`
+}
+
 // Created names a new resource.
 type Created struct {
 	Id string `json:"id"`

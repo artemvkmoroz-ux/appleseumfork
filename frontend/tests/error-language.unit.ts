@@ -59,6 +59,16 @@ test('password rejection asks for a corrected password in both languages', () =>
       message.value,
       'Apple не приняла данные для входа. Проверьте их и повторите попытку.',
     )
+    code.value = 'apple_device_verification_failed'
+    assert.equal(
+      message.value,
+      'Apple не удалось проверить устройство для входа. Это не означает, что пароль неверный. Повторите попытку позже.',
+    )
+    language.value = 'en'
+    assert.equal(
+      message.value,
+      'Apple could not verify the device for sign-in. This does not mean the password is incorrect. Try again later.',
+    )
   } finally {
     language.value = previous
   }

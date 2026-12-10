@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -42,8 +43,19 @@ func (p Platform) Defaults() Platform {
 	return p
 }
 
+func (p Platform) DarwinVersion() string {
+	p = p.Defaults()
+	if len(p.Build) >= 3 && p.Build[0] >= '0' && p.Build[0] <= '9' && p.Build[1] >= '0' && p.Build[1] <= '9' && p.Build[2] >= 'A' && p.Build[2] <= 'Z' {
+		return p.Build[:2] + "." + strconv.Itoa(int(p.Build[2]-'A')) + ".0"
+	}
+	return defDarwinVersion
+}
+
 func (p Platform) UserAgent(profile Profile) string {
 	p = p.Defaults()
+	if profile == AuthKit || profile == AuthKitPostData {
+		return defAuthKitUserAgentPrefix + p.DarwinVersion()
+	}
 	suffix := " (Macintosh; OS X " + p.Version + "; " + p.Build + ") AppleWebKit/1624.2.5.11.4 AMS/1 (dt:1)"
 	return strings.Replace(profile.UserAgent(), DefMacUserAgentSuffix, suffix, 1)
 }

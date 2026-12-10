@@ -9,10 +9,12 @@ import {
   type CatalogSection,
 } from '../composables/catalogSectionStorage.ts'
 import { theme } from '../composables/usePreferences.ts'
+import { useUpdateCheck } from '../composables/updateCheck.ts'
 import { language, languages, nextLanguage, t } from '../i18n/index.ts'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import Icon from '../components/Icon.vue'
 import MessageDialog from '../components/MessageDialog.vue'
+import UpdateDialog from '../components/UpdateDialog.vue'
 import CatalogView from '../views/CatalogView.vue'
 import LibraryView from '../views/LibraryView.vue'
 import LoginView from '../views/LoginView.vue'
@@ -31,6 +33,13 @@ const StoreAdminView = defineAsyncComponent(loadStoreAdmin)
 const route = useRoute()
 const router = useRouter()
 const session = useSession()
+const {
+  availableUpdate,
+  close: closeUpdate,
+  postpone: postponeUpdate,
+} = useUpdateCheck(
+  () => session.current !== null && (!session.current.mode.public || session.current.mode.service),
+)
 const systemNotice = computed(() => !!session.error || session.connectionError)
 const libraryAvailable = computed(
   () => session.current !== null && (!session.current.mode.public || session.authenticated),
@@ -306,6 +315,12 @@ onScopeDispose(
     >
       <p>{{ t.logoutText }}</p>
     </ConfirmDialog>
+    <UpdateDialog
+      v-if="availableUpdate && !confirmingLogout && !session.actionError"
+      :update="availableUpdate"
+      @close="closeUpdate"
+      @later="postponeUpdate"
+    />
   </div>
 </template>
 

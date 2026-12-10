@@ -55,8 +55,8 @@ type smokeProcess struct {
 }
 
 type smokeDevice struct {
-	Id, Guid           string
-	Settings, Defaults map[string]any
+	Id, Guid string
+	Settings map[string]any
 }
 
 type smokeExchange struct {
@@ -433,15 +433,10 @@ func TestStandaloneBinary(t *testing.T) {
 		if changed.Id != device.Id || !reflect.DeepEqual(changed.Settings, custom) {
 			t.Fatal("settings update changed identity or failed to save")
 		}
-		body, _ = c.request("POST", "/api/admin/device/defaults", nil, 200)
-		defaults := smokeJson[smokeDevice](t, body)
-		if (defaults.Id != device.Id) != (changed.Settings["model"] != device.Defaults["model"]) || !reflect.DeepEqual(defaults.Settings, device.Defaults) {
-			t.Fatal("restoring defaults changed identity incorrectly or failed to save")
-		}
 		body, _ = c.request("POST", "/api/admin/device/reset", nil, 200)
 		reset := smokeJson[smokeDevice](t, body)
-		if reset.Id == "" || reset.Id == defaults.Id || reset.Guid == "" || reset.Guid == defaults.Guid {
-			t.Fatal("device reset did not replace identity")
+		if reset.Id == "" || reset.Id == changed.Id || reset.Guid == "" || reset.Guid == changed.Guid || reset.Settings["locale"] != "en-US" || reset.Settings["timeZone"] != "UTC" {
+			t.Fatal("device reset did not replace identity or restore defaults")
 		}
 		c.get("/settings")
 		c.request("DELETE", "/api/debug", nil, http.StatusNoContent)
@@ -461,7 +456,7 @@ func TestStandaloneBinary(t *testing.T) {
 			t.Fatalf("help: %v\n%s", err, output)
 		}
 		for _, expected := range []string{
-			"Your apps are here. Even apps delisted from the App Store – install them on iPhone/iPad over your local network, without a cable.",
+			`The apps you need are here. Even apps missing from the App Store and your "purchases" — install them on iPhone/iPad without a cable.`,
 			"--http PORT|IP:PORT", "frontend, our API and IPA files", "--https PORT|IP:PORT", "--public", "--shared-library", "Requires --public.",
 			"Cannot be combined with --debug=web or --https.",
 			"If only a port is specified, the server listens on all network interfaces.", "Default: 8080\n", "Default: 8443; disabled with --public\n",
