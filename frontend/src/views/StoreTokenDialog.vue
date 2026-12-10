@@ -24,6 +24,7 @@ const emit = defineEmits<{
 const inputId = useId()
 const token = ref('')
 const revealed = ref(false)
+const saving = ref(false)
 const sourceLabel = computed(() => {
   if (props.tokenSource === 'db') return t.value.storeTokenSourceSaved
   if (props.tokenSource === 'env') return t.value.storeTokenSourceEnv
@@ -32,14 +33,19 @@ const sourceLabel = computed(() => {
 
 async function submit() {
   const value = token.value.trim()
-  if (!value || props.busy) return
-  const res = await props.save(value)
-  if (res?.ok && res.canWrite) token.value = ''
+  if (!value || props.busy || saving.value) return
+  saving.value = true
+  try {
+    const res = await props.save(value)
+    if (res?.ok && res.canWrite) token.value = ''
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
 <template>
-  <Modal :title="t.storeTokenTitle" :dismissible="!busy" @close="$emit('close')">
+  <Modal :title="t.storeTokenTitle" :dismissible="!busy && !saving" @close="$emit('close')">
     <div class="token-dialog">
       <div class="token-card">
         <div class="token-card-meta">
@@ -117,8 +123,8 @@ async function submit() {
           <button type="button" :disabled="busy" @click="$emit('close')">
             {{ t.close }}
           </button>
-          <button type="submit" class="primary" :disabled="busy || !token.trim()">
-            <span v-if="busy" class="spinner"></span>
+          <button type="submit" class="primary" :disabled="busy || saving || !token.trim()">
+            <span v-if="saving" class="spinner"></span>
             <Icon v-else name="key" :size="18" />
             {{ t.storeTokenSave }}
           </button>

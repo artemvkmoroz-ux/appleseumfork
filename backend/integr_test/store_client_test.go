@@ -59,20 +59,20 @@ func startStoreUpstream(t *testing.T, ipaBytes []byte, ipaSha string) *httptest.
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/index.zip":
+		case "/index.v2.zip":
 			idx := storeindex.Index{
-				Version:   1,
+				Version:   storeindex.FormatVersion,
 				ReleaseId: "2026-12-05-001",
 				Store: storeindex.StoreMeta{
 					Id:       storeindex.DefStoreId,
 					Name:     storeindex.DefStoreName,
 					FilesUrl: srv.URL + "/files",
 				},
-				Apps: []storeindex.App{{
-					BundleId:   "com.example.storeapp",
-					AppId:      999_001,
-					Name:       "Store App",
-					ArtistName: "Store Dev",
+				Bundles: []storeindex.Bundle{{
+					Id:            "com.example.storeapp",
+					AppStoreId:    999_001,
+					Name:          "Store App",
+					DeveloperName: "Store Dev",
 					Versions: []storeindex.Version{{
 						Version:    "1.5",
 						Build:      "15",
@@ -150,7 +150,7 @@ func TestStoreRoutesLocalUnauthenticatedAndPublicService(t *testing.T) {
 		StoreSources: []storeclient.StoreConfig{{
 			Id:       storeindex.DefStoreId,
 			Name:     storeindex.DefStoreName,
-			IndexUrl: upstream.URL + "/index.zip",
+			IndexUrl: upstream.URL + "/index.v2.zip",
 		}},
 		StoreHttpClient: upstream.Client(),
 	})
@@ -214,7 +214,7 @@ func TestStoreRoutesLocalUnauthenticatedAndPublicService(t *testing.T) {
 		StoreSources: []storeclient.StoreConfig{{
 			Id:       storeindex.DefStoreId,
 			Name:     storeindex.DefStoreName,
-			IndexUrl: upstream.URL + "/index.zip",
+			IndexUrl: upstream.URL + "/index.v2.zip",
 		}},
 		StoreHttpClient: upstream.Client(),
 	})

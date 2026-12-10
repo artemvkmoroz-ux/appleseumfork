@@ -29,7 +29,7 @@ for (const width of [375, 1_280]) {
         }),
       ).toBe(true)
     }
-    await expect(page.locator('.field-help')).toHaveCount(7)
+    await expect(page.locator('.field-help')).toHaveCount(8)
     await page.getByRole('button', { name: 'Справка: Локаль', exact: true }).click()
     const help = page.getByRole('dialog', { name: 'Локаль', exact: true })
     await expect(help).toContainText('BCP 47')
@@ -88,7 +88,9 @@ for (const width of [375, 768, 1_280]) {
         .locator('.device-field')
         .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top))
       expect(Math.max(...fields) - Math.min(...fields)).toBeLessThanOrEqual(1)
-      expect((await page.locator('.settings-panel .panel').boundingBox())!.height).toBeLessThan(700)
+      expect(
+        (await page.locator('.settings-panel .panel').first().boundingBox())!.height,
+      ).toBeLessThan(700)
     }
     await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
     await expect(page.locator('.settings-panel form')).toHaveAttribute('aria-busy', 'false')
@@ -200,7 +202,7 @@ for (const width of [375, 1_280]) {
     expect(writes).toBe(1)
     await page.reload()
     await expect(os).toHaveText('macOS 15.7')
-    await chooseOption(page, 'Модель', 'Mac17,3')
+    await chooseOption(page, 'Модель', 'MacBook Air (13″, M5, 2026)')
     await expect(os).toHaveText('macOS 27.2')
     expect(
       await os.locator('.choice-label > span').evaluate((node) => {

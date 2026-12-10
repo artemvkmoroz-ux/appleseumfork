@@ -34,13 +34,13 @@ function mockLocalStorage(t: TestContext, initial: Record<string, string> = {}, 
   return values
 }
 
-test('catalog section defaults to appstore when missing or invalid', (t) => {
+test('catalog section defaults to store when missing or invalid', (t) => {
   const values = mockLocalStorage(t)
-  assert.equal(readCatalogSection(), 'appstore')
+  assert.equal(readCatalogSection(), 'store')
   values.set('appleseum.catalogSection', 'unknown')
-  assert.equal(readCatalogSection(), 'appstore')
+  assert.equal(readCatalogSection(), 'store')
   values.set('appleseum.catalogSection', '')
-  assert.equal(readCatalogSection(), 'appstore')
+  assert.equal(readCatalogSection(), 'store')
 })
 
 test('catalog section persists store and appstore under appleseum.catalogSection', (t) => {
@@ -53,8 +53,8 @@ test('catalog section persists store and appstore under appleseum.catalogSection
   assert.equal(readCatalogSection(), 'appstore')
 })
 
-test('blocked localStorage falls back to appstore without throwing', (t) => {
+test('blocked localStorage falls back to store without throwing', (t) => {
   mockLocalStorage(t, {}, true)
-  assert.equal(readCatalogSection(), 'appstore')
-  assert.doesNotThrow(() => writeCatalogSection('store'))
+  assert.equal(readCatalogSection(), 'store')
+  assert.doesNotThrow(() => writeCatalogSection('appstore'))
 })

@@ -1,44 +1,51 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
-import type { StoreIpaProgress } from '../api/storeAdmin.ts'
-import type { App, StoreOverview, Tag } from '../api/types.ts'
+import { computed, ref, useId, useTemplateRef, watch } from 'vue'
+import type { Category } from '../api/types.ts'
+import { countrySelectOptions } from '../i18n/countries.ts'
+import { formatCountry } from '../i18n/format.ts'
+import { errorText, language, t } from '../i18n/index.ts'
+import { useFileDrop } from '../composables/useFileDrop.ts'
+import { useStoreAddBatch } from '../composables/useStoreAddBatch.ts'
+import ChoiceSelect from '../components/ChoiceSelect.vue'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 import SegmentedControl from '../components/SegmentedControl.vue'
-import { useFileDrop } from '../composables/useFileDrop.ts'
-import { useStoreAddBatch } from '../composables/useStoreAddBatch.ts'
-import { bytes } from '../i18n/format.ts'
-import { errorText, t } from '../i18n/index.ts'
+import { useStoreAdminContext } from './storeAdminContext.ts'
+import { formatStoreProgress } from './storeAdminHelpers.ts'
 import StoreAddBatchTable from './StoreAddBatchTable.vue'
 import StoreAddInspectDialog from './StoreAddInspectDialog.vue'
 import StoreAddLibrarySource from './StoreAddLibrarySource.vue'
+import StoreCategoryPickerDialog from './StoreCategoryPickerDialog.vue'
+import StorePickerField from './StorePickerField.vue'
 import StoreTagPickerDialog from './StoreTagPickerDialog.vue'
+import './storeAdmin.css'
 
-const props = defineProps<{
-  owner: string
-  repo: string
-  apps: App[]
-  tags: Tag[]
-  tagById: Map<string, Tag>
-  appsByTagId: Map<string, App[]>
-  busy: boolean
-  onOverview: (next: StoreOverview) => void
-}>()
 const emit = defineEmits<{ close: [] }>()
 
+const store = useStoreAdminContext()
+const owner = computed(() => store.selectedRepo.value?.owner ?? '')
+const repo = computed(() => store.selectedRepo.value?.repo ?? '')
+const busy = computed(() => store.busy.value)
+
+const formId = useId()
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 const source = ref<'upload' | 'library'>('upload')
 const inspectedKey = ref('')
 const pickerTargetKey = ref('')
+const metaTargetKey = ref('')
+const metaCountryDraft = ref('')
+const metaProductDraft = ref('')
+const metaCategoriesDraft = ref<string[]>([])
+const metaCatPickerOpen = ref(false)
 
 const batch = useStoreAddBatch({
-  owner: () => props.owner,
-  repo: () => props.repo,
-  apps: () => props.apps,
-  onOverview: props.onOverview,
+  owner: () => owner.value,
+  repo: () => repo.value,
+  bundles: () => store.bundles.value,
+  onOverview: store.applyOverview,
 })
 
-const controlsLocked = computed(() => props.busy || batch.submitting.value)
+const controlsLocked = computed(() => busy.value || batch.submitting.value)
 const fileDrop = useFileDrop({
   enabled: () => source.value === 'upload',
   ready: () => !controlsLocked.value,
@@ -77,44 +84,40 @@ const pickerTargetItem = computed(() =>
     : null,
 )
 
-const canSubmit = computed(
-  () =>
-    !props.busy && !batch.submitting.value && !batch.checking.value && batch.validCount.value > 0,
+const metaTargetItem = computed(() =>
+  metaTargetKey.value
+    ? (batch.items.value.find((item) => item.key === metaTargetKey.value) ?? null)
+    : null,
 )
 
-function transferDetails(progress: StoreIpaProgress): string {
-  if (!progress.total) return ''
-  return `${bytes(progress.sent ?? 0)} / ${bytes(progress.total)}`
-}
+const resolvedMetaCategories = computed(() =>
+  metaCategoriesDraft.value
+    .map((id) => store.categoryById.value.get(id))
+    .filter((item): item is Category => Boolean(item)),
+)
+
+const productOptions = computed(() => [
+  { value: '', label: t.value.storeBundleProductNone },
+  ...store.products.value.map((p) => ({
+    value: p.id,
+    label: p.country ? `${p.name} (${formatCountry(p.country)})` : p.name,
+  })),
+])
+
+const countryOptions = computed(() =>
+  countrySelectOptions(language.value, t.value.storeCountryUnspecified, metaCountryDraft.value),
+)
+
+const hasAddedItems = computed(() => batch.items.value.some((item) => item.status === 'added'))
+const canSubmit = computed(
+  () =>
+    !busy.value && !batch.submitting.value && !batch.checking.value && batch.validCount.value > 0,
+)
 
 const activeProgressLabel = computed(() => {
   const active = batch.activeItem.value
   if (!active) return ''
-  const prog = active.progress
-  let text = t.value.storeCheckLoading
-  if (prog) {
-    switch (prog.stage) {
-      case 'transferring':
-        text = t.value.storeProgressTransferring(prog.percent ?? 0, transferDetails(prog))
-        break
-      case 'checking':
-        text = t.value.storeCheckLoading
-        break
-      case 'syncing':
-        text = t.value.storeProgressSyncing
-        break
-      case 'preparing':
-        text = t.value.storeProgressPreparing
-        break
-      case 'uploading':
-        text = t.value.storeProgressUploading(prog.percent ?? 0, transferDetails(prog))
-        break
-      case 'updating':
-      case 'done':
-        text = t.value.storeProgressUpdating
-        break
-    }
-  }
+  const text = active.progress ? formatStoreProgress(active.progress) : t.value.storeCheckLoading
   if (batch.submitting.value && batch.submitTotal.value > 1) {
     return t.value.storeBatchProgressFile(
       batch.submitIndex.value || 1,
@@ -131,6 +134,10 @@ watch(
     const keys = new Set(list.map((item) => item.key))
     if (inspectedKey.value && !keys.has(inspectedKey.value)) inspectedKey.value = ''
     if (pickerTargetKey.value && !keys.has(pickerTargetKey.value)) pickerTargetKey.value = ''
+    if (metaTargetKey.value && !keys.has(metaTargetKey.value)) {
+      metaTargetKey.value = ''
+      metaCatPickerOpen.value = false
+    }
   },
   { deep: false },
 )
@@ -151,6 +158,29 @@ function onTagsSelected(tagIds: string[]) {
   pickerTargetKey.value = ''
 }
 
+function openMetaEditor(key: string) {
+  const item = batch.items.value.find((entry) => entry.key === key)
+  if (!item) return
+  metaTargetKey.value = key
+  metaProductDraft.value = item.productId
+  metaCountryDraft.value = (item.country ?? '').trim().toLowerCase()
+  metaCategoriesDraft.value = [...item.categoryIds]
+  metaCatPickerOpen.value = false
+}
+
+function closeMetaEditor() {
+  metaTargetKey.value = ''
+  metaCatPickerOpen.value = false
+}
+
+function saveMetaEditor() {
+  if (!metaTargetKey.value) return
+  batch.setItemProduct(metaTargetKey.value, metaProductDraft.value)
+  batch.setItemCountry(metaTargetKey.value, metaCountryDraft.value.trim().toLowerCase())
+  batch.setItemCategories(metaTargetKey.value, metaCategoriesDraft.value)
+  closeMetaEditor()
+}
+
 async function submit() {
   if (!canSubmit.value) return
   const res = await batch.submitAll()
@@ -169,10 +199,10 @@ async function submit() {
   <Modal
     :title="`${t.storeAddIpaTitle} — ${owner}/${repo}`"
     :wide="true"
-    :dismissible="!busy && !batch.submitting.value"
+    :dismissible="!controlsLocked"
     @close="$emit('close')"
   >
-    <div class="add-ipa-dialog">
+    <div class="store-admin-dialog">
       <SegmentedControl
         v-model="source"
         :label="t.storeAddIpaTitle"
@@ -238,18 +268,17 @@ async function submit() {
         :valid-count="batch.validCount.value"
         :pending-count="batch.pendingCount.value"
         :error-count="batch.errorCount.value"
-        :tags="tags"
-        :tag-by-id="tagById"
         :controls-locked="controlsLocked"
         @remove-items="batch.removeItems"
         @clear-all="batch.clearNonActive"
         @inspect="(key) => (inspectedKey = key)"
         @pick-tags="(key) => (pickerTargetKey = key)"
+        @pick-meta="openMetaEditor"
       />
 
-      <div class="modal-actions">
+      <div class="modal-actions store-admin-dialog-actions">
         <button type="button" :disabled="controlsLocked" @click="$emit('close')">
-          {{ t.cancel }}
+          {{ hasAddedItems ? t.close : t.cancel }}
         </button>
         <button type="button" class="primary" :disabled="!canSubmit" @click="submit">
           <span v-if="batch.submitting.value" class="spinner"></span>
@@ -261,11 +290,67 @@ async function submit() {
 
     <StoreTagPickerDialog
       v-if="pickerTargetItem"
-      :tags="tags"
       :selected-ids="pickerTargetItem.tagIds"
-      :apps-by-tag-id="appsByTagId"
       @close="pickerTargetKey = ''"
       @confirm="onTagsSelected"
+    />
+
+    <Modal
+      v-if="metaTargetItem"
+      :title="t.storeEditBundleTitle(metaTargetItem.checkResult?.name || metaTargetItem.label)"
+      :dismissible="!controlsLocked"
+      @close="closeMetaEditor"
+    >
+      <form class="store-admin-dialog" @submit.prevent="saveMetaEditor">
+        <div class="store-admin-field">
+          <label :for="formId + '-product'">{{ t.storeBundleProductLabel }}</label>
+          <ChoiceSelect
+            :id="formId + '-product'"
+            v-model="metaProductDraft"
+            :label="t.storeBundleProductLabel"
+            :options="productOptions"
+            :summary="productOptions.find((opt) => opt.value === metaProductDraft)?.label ?? ''"
+            :disabled="controlsLocked"
+          />
+        </div>
+        <div class="store-admin-field">
+          <label :for="formId + '-country'">{{ t.storeBundleCountryLabel }}</label>
+          <ChoiceSelect
+            :id="formId + '-country'"
+            v-model="metaCountryDraft"
+            :label="t.storeBundleCountryLabel"
+            :options="countryOptions"
+            clear-value=""
+            :width="320"
+            :disabled="controlsLocked"
+          />
+        </div>
+        <StorePickerField
+          :label="t.storeBundleCategoriesLabel"
+          kind="categories"
+          :items="resolvedMetaCategories"
+          :disabled="
+            controlsLocked || (!store.categories.value.length && !metaCategoriesDraft.length)
+          "
+          @open="metaCatPickerOpen = true"
+        />
+        <div class="modal-actions store-admin-dialog-actions">
+          <button type="button" :disabled="controlsLocked" @click="closeMetaEditor">
+            {{ t.cancel }}
+          </button>
+          <button type="submit" class="primary" :disabled="controlsLocked">
+            <Icon name="check" :size="18" />
+            {{ t.storeSave }}
+          </button>
+        </div>
+      </form>
+    </Modal>
+
+    <StoreCategoryPickerDialog
+      v-if="metaCatPickerOpen && metaTargetItem"
+      :selected-ids="metaCategoriesDraft"
+      @close="metaCatPickerOpen = false"
+      @confirm="(ids) => ((metaCategoriesDraft = ids), (metaCatPickerOpen = false))"
     />
 
     <StoreAddInspectDialog
@@ -280,11 +365,6 @@ async function submit() {
 </template>
 
 <style scoped>
-.add-ipa-dialog {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s4);
-}
 .drop-box {
   border: 1px dashed var(--line);
   border-radius: var(--r2);
@@ -341,5 +421,8 @@ async function submit() {
   border-radius: var(--pill);
   background: var(--primary);
   transition: width var(--ease);
+}
+.store-admin-field :deep(.select-trigger) {
+  width: 100%;
 }
 </style>

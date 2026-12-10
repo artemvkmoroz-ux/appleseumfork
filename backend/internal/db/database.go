@@ -17,11 +17,12 @@ import (
 
 	"appleseum/backend/internal/artwork"
 	"appleseum/backend/internal/fault"
+	"appleseum/backend/internal/searchnorm"
 	"appleseum/backend/internal/wire"
 )
 
 const (
-	schemaVersion = 2
+	schemaVersion = 4
 	// The driver runs these on every connection it opens. database/sql replaces
 	// a connection after some failures, such as a canceled query, and a PRAGMA
 	// run once at startup would not reach the new one: SQLite would then stop
@@ -164,6 +165,15 @@ func init() {
 			return "", nil
 		}
 		return fold(text), nil
+	}); err != nil {
+		panic(err)
+	}
+	if err := sqlite.RegisterDeterministicScalarFunction("fold_compact", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		text, ok := args[0].(string)
+		if !ok {
+			return "", nil
+		}
+		return searchnorm.NormalizeCompact(text), nil
 	}); err != nil {
 		panic(err)
 	}

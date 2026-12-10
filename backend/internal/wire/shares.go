@@ -1,15 +1,28 @@
 package wire
 
+type ShareItem struct {
+	Id         string `json:"id"`
+	Name       string `json:"name"`
+	Icon       string `json:"icon"`
+	ProductId  string `json:"productId"`
+	BundleName string `json:"bundleName"`
+	BundleIcon string `json:"bundleIcon"`
+	Version    string `json:"version"`
+	MinimumOs  string `json:"minimumOs"`
+	ReleasedAt string `json:"releasedAt"`
+}
+
 type Share struct {
-	Cursor        string `json:"cursor"`
-	Owner         string `json:"owner"`
-	TargetAccount string `json:"targetAccount"`
-	CreatedAt     string `json:"createdAt"`
-	Name          string `json:"name"`
-	Icon          string `json:"icon"`
-	Id            string `json:"id"`
-	Url           string `json:"url"`
-	Count         int    `json:"count"`
+	Cursor        string      `json:"cursor"`
+	Owner         string      `json:"owner"`
+	TargetAccount string      `json:"targetAccount"`
+	CreatedAt     string      `json:"createdAt"`
+	Name          string      `json:"name"`
+	Icon          string      `json:"icon"`
+	Id            string      `json:"id"`
+	Url           string      `json:"url"`
+	Count         int         `json:"count"`
+	Items         []ShareItem `json:"items"`
 }
 
 type SharePage = Page[Share]
@@ -28,6 +41,8 @@ type SharePreflightItem struct {
 	Id                     string                  `json:"id"`
 	Name                   string                  `json:"name"`
 	Icon                   string                  `json:"icon"`
+	ProductId              string                  `json:"productId"`
+	BundleName             string                  `json:"bundleName"`
 	CanManage              bool                    `json:"canManage"`
 	FairPlay               PreflightFairPlay       `json:"fairPlay"`
 	SinfUserHex            string                  `json:"sinfUserHex"`

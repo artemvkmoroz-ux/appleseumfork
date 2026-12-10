@@ -1,17 +1,18 @@
-import { computed, onScopeDispose, ref, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { apiErrorCode, isAbort } from '../api/errors.ts'
 import * as storeApi from '../api/storeAdmin.ts'
 import {
-  type App,
-  type StoreAppUpdateRequest,
+  type StoreBundleUpdateRequest,
+  type StoreCategorySaveRequest,
+  type StoreIconUploadResult,
   type StoreOverview,
+  type StoreProductSaveRequest,
   type StorePublishResult,
   type StorePushStatus,
   type StoreRepoRef,
   type StoreRepoSummary,
   type StoreTagSaveRequest,
   type StoreTokenCheckResult,
-  type Tag,
   productName,
 } from '../api/types.ts'
 import { browserStorage } from '../platform/browser.ts'
@@ -75,6 +76,30 @@ function pushStatusToProgress(status: StorePushStatus): storeApi.StoreIpaProgres
   return { stage: status.stage }
 }
 
+function indexById<T extends { id: string }>(items: readonly T[]): Map<string, T> {
+  const map = new Map<string, T>()
+  for (const item of items) map.set(item.id, item)
+  return map
+}
+
+function groupByKeys<T>(
+  items: readonly T[],
+  keysOf: (item: T) => readonly string[] | undefined,
+): Map<string, T[]> {
+  const map = new Map<string, T[]>()
+  for (const item of items) {
+    for (const key of keysOf(item) ?? []) {
+      if (!key) continue
+      const list = map.get(key)
+      if (list) list.push(item)
+      else map.set(key, [item])
+    }
+  }
+  return map
+}
+
+export type StoreAdminState = ReturnType<typeof useStoreAdmin>
+
 export function useStoreAdmin(errorCode: Ref<string>) {
   const alive = useAlive()
   const overviewOrder = useLatest()
@@ -90,7 +115,6 @@ export function useStoreAdmin(errorCode: Ref<string>) {
   })
 
   const stores = ref<StoreRepoSummary[]>([])
-  const defRepo = ref('')
   const selectedSlug = ref('')
   const overview = ref<StoreOverview | null>(null)
   const tokenCheck = ref<StoreTokenCheckResult | null>(null)
@@ -102,28 +126,39 @@ export function useStoreAdmin(errorCode: Ref<string>) {
   const pushing = computed(() => action.running.value === 'push')
   const selectedRepo = computed(() => parseRepoSlug(selectedSlug.value))
   const draftPathSet = computed(() => new Set(overview.value?.draftVersionPaths ?? []))
-  const apps = computed(() => overview.value?.index?.apps ?? [])
+  const bundles = computed(() => overview.value?.index?.bundles ?? [])
+  const products = computed(() => overview.value?.index?.products ?? [])
+  const categories = computed(() => overview.value?.index?.categories ?? [])
   const tags = computed(() => overview.value?.index?.tags ?? [])
-  const tagById = computed(() => {
-    const map = new Map<string, Tag>()
-    for (const tag of tags.value) map.set(tag.id, tag)
-    return map
-  })
-  const appsByTagId = computed(() => {
-    const map = new Map<string, App[]>()
-    for (const app of apps.value) {
-      for (const tid of app.tags ?? []) {
-        const list = map.get(tid) ?? []
-        list.push(app)
-        map.set(tid, list)
+  const bundleById = computed(() => indexById(bundles.value))
+  const categoryById = computed(() => indexById(categories.value))
+  const tagById = computed(() => indexById(tags.value))
+  const productById = computed(() => indexById(products.value))
+  const bundlesByProductId = computed(() =>
+    groupByKeys(bundles.value, (b) => (b.productId ? [b.productId] : undefined)),
+  )
+  const bundlesByTagId = computed(() => groupByKeys(bundles.value, (b) => b.tags))
+  const productsByTagId = computed(() => groupByKeys(products.value, (p) => p.tags))
+  const bundlesByCategoryId = computed(() => groupByKeys(bundles.value, (b) => b.categories))
+  const productsByCategoryId = computed(() => groupByKeys(products.value, (p) => p.categories))
+  const pendingPushAttach = ref(false)
+
+  watch(
+    () => action.busy.value,
+    (busyNow) => {
+      if (busyNow || !pendingPushAttach.value) return
+      pendingPushAttach.value = false
+      const current = overview.value
+      const slug = current ? `${current.owner}/${current.repo}` : ''
+      if (alive() && current?.push && selectedSlug.value === slug) {
+        void attachPush(current.owner, current.repo, current.push)
       }
-    }
-    return map
-  })
+    },
+  )
 
   function applyOverview(next: StoreOverview, clearPublish = true, attachActivePush = true) {
     const slug = `${next.owner}/${next.repo}`
-    if (selectedSlug.value && slug !== selectedSlug.value) return
+    if (!selectedSlug.value || slug !== selectedSlug.value) return
     overviewOrder.cancel()
     overviewController?.abort()
     overviewController = null
@@ -143,8 +178,15 @@ export function useStoreAdmin(errorCode: Ref<string>) {
           }
         : item,
     )
-    if (attachActivePush && next.push && !action.busy.value) {
-      void attachPush(next.owner, next.repo, next.push)
+    if (attachActivePush && next.push) {
+      if (!action.busy.value) {
+        pendingPushAttach.value = false
+        void attachPush(next.owner, next.repo, next.push)
+      } else {
+        pendingPushAttach.value = true
+      }
+    } else if (!next.push) {
+      pendingPushAttach.value = false
     }
   }
 
@@ -154,6 +196,17 @@ export function useStoreAdmin(errorCode: Ref<string>) {
       result = await fn()
     }, name)
     return result
+  }
+
+  async function runOverview(
+    name: string,
+    fn: (repo: StoreRepoRef) => Promise<StoreOverview>,
+  ): Promise<StoreOverview | null> {
+    return runValue(name, async () => {
+      const next = await fn(currentRepo())
+      if (alive()) applyOverview(next)
+      return next
+    })
   }
 
   async function loadOverviewFor(owner: string, repo: string) {
@@ -186,7 +239,6 @@ export function useStoreAdmin(errorCode: Ref<string>) {
     const data = await storeApi.listStores()
     if (!alive()) return
     stores.value = data.stores
-    defRepo.value = data.defRepo
     const chosen = pickInitialSlug(data.stores, data.defRepo)
     if (chosen !== selectedSlug.value) {
       overview.value = null
@@ -234,7 +286,6 @@ export function useStoreAdmin(errorCode: Ref<string>) {
       const list = await storeApi.listStores()
       if (!alive()) return false
       stores.value = list.stores
-      defRepo.value = list.defRepo
       const slug = `${next.owner}/${next.repo}`
       selectedSlug.value = slug
       writeSavedRepo(slug)
@@ -303,13 +354,8 @@ export function useStoreAdmin(errorCode: Ref<string>) {
     })
   }
 
-  async function sync(): Promise<StoreOverview | null> {
-    return runValue('sync', async () => {
-      const repo = currentRepo()
-      const next = await storeApi.syncStore(repo.owner, repo.repo)
-      if (alive()) applyOverview(next)
-      return next
-    })
+  function sync(): Promise<StoreOverview | null> {
+    return runOverview('sync', (repo) => storeApi.syncStore(repo.owner, repo.repo))
   }
 
   async function streamPush(
@@ -363,43 +409,58 @@ export function useStoreAdmin(errorCode: Ref<string>) {
     )
   }
 
-  async function removeVersion(bundleId: string, cdHash: string): Promise<StoreOverview | null> {
-    return runValue('removeVersion', async () => {
+  function removeVersion(bundleId: string, cdHash: string): Promise<StoreOverview | null> {
+    return runOverview('removeVersion', (repo) =>
+      storeApi.removeVersion(repo.owner, repo.repo, bundleId, cdHash),
+    )
+  }
+
+  async function uploadIcon(blob: Blob): Promise<StoreIconUploadResult | null> {
+    return runValue('uploadIcon', async () => {
       const repo = currentRepo()
-      const next = await storeApi.removeVersion(repo.owner, repo.repo, bundleId, cdHash)
-      if (alive()) applyOverview(next)
-      return next
+      return storeApi.uploadIcon(repo.owner, repo.repo, blob)
     })
   }
 
-  async function saveTag(req: StoreTagSaveRequest): Promise<StoreOverview | null> {
-    return runValue('saveTag', async () => {
-      const repo = currentRepo()
-      const next = await storeApi.saveTag(repo.owner, repo.repo, req)
-      if (alive()) applyOverview(next)
-      return next
-    })
+  function saveCategory(req: StoreCategorySaveRequest): Promise<StoreOverview | null> {
+    return runOverview('saveCategory', (repo) => storeApi.saveCategory(repo.owner, repo.repo, req))
   }
 
-  async function deleteTag(tagId: string): Promise<StoreOverview | null> {
-    return runValue('deleteTag', async () => {
-      const repo = currentRepo()
-      const next = await storeApi.deleteTag(repo.owner, repo.repo, tagId)
-      if (alive()) applyOverview(next)
-      return next
-    })
+  function deleteCategory(id: string): Promise<StoreOverview | null> {
+    return runOverview('deleteCategory', (repo) =>
+      storeApi.deleteCategory(repo.owner, repo.repo, id),
+    )
   }
 
-  async function updateApp(
+  function saveProduct(req: StoreProductSaveRequest): Promise<StoreOverview | null> {
+    return runOverview('saveProduct', (repo) => storeApi.saveProduct(repo.owner, repo.repo, req))
+  }
+
+  function deleteProduct(id: string): Promise<StoreOverview | null> {
+    return runOverview('deleteProduct', (repo) => storeApi.deleteProduct(repo.owner, repo.repo, id))
+  }
+
+  function saveTag(req: StoreTagSaveRequest): Promise<StoreOverview | null> {
+    return runOverview('saveTag', (repo) => storeApi.saveTag(repo.owner, repo.repo, req))
+  }
+
+  function deleteTag(tagId: string): Promise<StoreOverview | null> {
+    return runOverview('deleteTag', (repo) => storeApi.deleteTag(repo.owner, repo.repo, tagId))
+  }
+
+  function updateBundle(
     bundleId: string,
-    req: StoreAppUpdateRequest,
+    req: StoreBundleUpdateRequest,
   ): Promise<StoreOverview | null> {
-    return runValue('updateApp', async () => {
-      const repo = currentRepo()
-      const next = await storeApi.updateApp(repo.owner, repo.repo, bundleId, req)
-      if (alive()) applyOverview(next)
-      return next
-    })
+    return runOverview('updateBundle', (repo) =>
+      storeApi.updateBundle(repo.owner, repo.repo, bundleId, req),
+    )
+  }
+
+  function deleteBundle(bundleId: string): Promise<StoreOverview | null> {
+    return runOverview('deleteBundle', (repo) =>
+      storeApi.deleteBundle(repo.owner, repo.repo, bundleId),
+    )
   }
 
   async function publish(): Promise<StorePublishResult | null> {
@@ -416,7 +477,6 @@ export function useStoreAdmin(errorCode: Ref<string>) {
 
   return {
     stores,
-    defRepo,
     selectedSlug,
     selectedRepo,
     overview,
@@ -428,10 +488,19 @@ export function useStoreAdmin(errorCode: Ref<string>) {
     busy: action.busy,
     pushProgress,
     draftPathSet,
-    apps,
+    bundles,
+    products,
+    categories,
     tags,
+    bundleById,
+    categoryById,
     tagById,
-    appsByTagId,
+    productById,
+    bundlesByProductId,
+    bundlesByTagId,
+    productsByTagId,
+    bundlesByCategoryId,
+    productsByCategoryId,
     loadStores,
     selectStore,
     applyOverview,
@@ -443,9 +512,15 @@ export function useStoreAdmin(errorCode: Ref<string>) {
     sync,
     pushDraft,
     removeVersion,
+    uploadIcon,
+    saveCategory,
+    deleteCategory,
+    saveProduct,
+    deleteProduct,
     saveTag,
     deleteTag,
-    updateApp,
+    updateBundle,
+    deleteBundle,
     publish,
   }
 }

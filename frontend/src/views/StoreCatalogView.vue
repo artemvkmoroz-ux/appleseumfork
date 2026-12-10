@@ -10,19 +10,23 @@ import type {
   StoreRefreshRequest,
 } from '../api/types.ts'
 import { useAlive } from '../composables/lifetime.ts'
+import { type StoreFilters } from '../composables/storeFilterStorage.ts'
 import { useReadError } from '../composables/useAction.ts'
 import { useListScreen } from '../composables/useListScreen.ts'
 import { useStoreCatalog } from '../composables/useStoreCatalog.ts'
-import { errorText, t, useErrorMessage } from '../i18n/index.ts'
+import { t, useErrorMessage } from '../i18n/index.ts'
 import ChoiceSelect from '../components/ChoiceSelect.vue'
+import ErrorText from '../components/ErrorText.vue'
 import Icon from '../components/Icon.vue'
 import ListMenu from '../components/ListMenu.vue'
 import MenuButton from '../components/MenuButton.vue'
 import MessageDialog from '../components/MessageDialog.vue'
 import Modal, { waitModalClose } from '../components/Modal.vue'
 import StoreCatalogRow from '../components/StoreCatalogRow.vue'
+import StoreFilterChips from '../components/StoreFilterChips.vue'
+import type { TableColumn } from '../components/table.ts'
 import AppTable from './AppTable.vue'
-import { appColumns } from './columns.ts'
+import StoreFiltersDialog from './StoreFiltersDialog.vue'
 import { loadStoreAppDetailsDialog, loadStoreDownloadDialog, warm } from './lazy.ts'
 
 const StoreAppDetailsDialog = defineAsyncComponent(loadStoreAppDetailsDialog)
@@ -57,20 +61,43 @@ const {
   chosen,
 } = useListScreen<StoreCatalogItem, 'source'>(list, errorCode, () => {})
 
-const columns = computed(() => appColumns(['name', 'version', 'size', 'releasedAt'], list.canSort))
-const dialogTitle = computed(() =>
-  dialog.value === 'source' ? t.value.storeSourceMenu : t.value.more,
-)
+const columns = computed<TableColumn[]>(() => [
+  { key: 'name', label: t.value.name, sortable: list.canSort('name') },
+  { key: 'releasedAt', label: t.value.version, sortable: list.canSort('releasedAt') },
+  { key: 'size', label: t.value.size, sortable: list.canSort('size') },
+])
+
+const dialogTitle = computed(() => {
+  if (dialog.value === 'source') return t.value.storeSourceMenu
+  return t.value.more
+})
 
 const storeOptions = computed(() =>
   list.stores.length
     ? list.stores.map((item) => ({
         value: item.id,
-        label: item.name || item.id,
-        detail: item.id,
+        label: item.draft ? t.value.storeDraftSource : item.name || item.id,
+        detail: item.draft ? item.releaseId || item.id : item.id,
       }))
     : [{ value: list.storeId, label: list.storeId }],
 )
+
+const filtersOpen = ref(false)
+
+function openFiltersModal() {
+  closeDialog()
+  filtersOpen.value = true
+}
+
+function applyFilters(next: StoreFilters) {
+  list.applyFilters(next)
+  filtersOpen.value = false
+}
+
+function resetSearchAndFilters() {
+  list.query = ''
+  list.clearFilters()
+}
 
 const refreshPending = ref(false)
 const refreshing = computed(() => refreshPending.value || Boolean(list.selectedStore?.syncing))
@@ -86,7 +113,7 @@ async function refresh() {
     await list.loadStores(false)
     if (!alive()) return
     list.clearPages()
-    await list.load(true)
+    await list.load(list.rows.length > 0)
   }, 'refresh')
   refreshPending.value = false
 }
@@ -145,17 +172,22 @@ const canViewDetails = computed(() => list.marked.size === 1)
 
 function openDetails() {
   if (!canViewDetails.value) return
-  const [bundleId] = list.marked
-  if (!bundleId) return
-  const row = list.rows.find((item) => item.id === bundleId)
+  const [itemId] = list.marked
+  if (!itemId) return
+  const row = list.rows.find((item) => item.id === itemId)
   closeDialog()
   detailsTarget.value = {
     storeId: list.storeId,
-    bundleId,
+    bundleId: itemId,
     name: row?.name,
     icon: row?.icon,
   }
 }
+
+const bannerError = computed(() => {
+  if (errorCode.value) return ''
+  return list.backgroundError || list.selectedStore?.error || ''
+})
 </script>
 
 <template>
@@ -188,6 +220,18 @@ function openDetails() {
           <span v-if="list.marked.size">{{ t.countInParens(list.marked.size) }}</span>
         </button>
         <button
+          class="desktop-only"
+          :disabled="busy || !canViewDetails"
+          :aria-label="t.details"
+          :title="t.details"
+          @click="openDetails"
+          @pointerenter="canViewDetails && warm(loadStoreAppDetailsDialog)"
+          @focus="canViewDetails && warm(loadStoreAppDetailsDialog)"
+        >
+          <Icon name="eye" :size="18" />
+          <span>{{ t.details }}</span>
+        </button>
+        <button
           class="refresh-button"
           :class="{ pending: refreshing }"
           :disabled="refreshing || busy"
@@ -201,14 +245,43 @@ function openDetails() {
         </button>
       </template>
       <template #before>
-        <p v-if="list.backgroundError && !systemNotice && !errorCode" class="notice" role="alert">
-          {{ errorText(list.backgroundError) }}
+        <p v-if="bannerError && !systemNotice" class="notice" role="alert">
+          <ErrorText :code="bannerError" />
         </p>
+        <StoreFilterChips
+          v-if="list.loaded"
+          :filters="list.filters"
+          :facets="list.facets"
+          show-clear
+          @remove="list.removeFilterChip"
+          @clear="list.clearFilters"
+        />
       </template>
       <template #empty>
-        <strong>{{ list.query ? t.emptySearch : t.empty }}</strong>
-        <p>{{ list.query ? t.emptySearch : t.storeEmpty }}</p>
-        <button v-if="!list.query && !refreshing" class="primary" :disabled="busy" @click="refresh">
+        <strong>{{ list.query || list.activeFilterCount ? t.emptySearch : t.empty }}</strong>
+        <p>
+          {{
+            list.query
+              ? t.emptySearch
+              : list.activeFilterCount
+                ? t.storeEmptyFiltered
+                : t.storeEmpty
+          }}
+        </p>
+        <button
+          v-if="list.activeFilterCount"
+          class="primary"
+          :disabled="busy"
+          @click="resetSearchAndFilters"
+        >
+          {{ t.storeFilterReset }}
+        </button>
+        <button
+          v-else-if="!list.query && !refreshing"
+          class="primary"
+          :disabled="busy"
+          @click="refresh"
+        >
           <Icon name="refresh" :size="18" />
           {{ t.refresh }}
         </button>
@@ -224,10 +297,17 @@ function openDetails() {
       />
     </AppTable>
     <MessageDialog
-      v-if="!dialog && !downloading && !detailsTarget && (errorCode || notice)"
+      v-if="!dialog && !filtersOpen && !downloading && !detailsTarget && (errorCode || notice)"
       :code="errorCode"
       :message="notice"
       @close="errorCode = notice = ''"
+    />
+    <StoreFiltersDialog
+      v-if="filtersOpen"
+      :facets="list.facets"
+      :initial-filters="list.filters"
+      @close="filtersOpen = false"
+      @apply="applyFilters"
     />
     <Modal v-if="dialog" :dismissible="!busy" :title="dialogTitle" @close="closeDialog">
       <div v-if="dialog === 'source'" class="store-source-dialog">
@@ -237,10 +317,6 @@ function openDetails() {
           :options="storeOptions"
           :disabled="busy || refreshing || storeOptions.length <= 1"
         />
-        <p class="store-source-hint">{{ t.storeSourceHint }}</p>
-        <div class="modal-actions">
-          <button @click="closeDialog">{{ t.close }}</button>
-        </div>
       </div>
       <ListMenu
         v-else
@@ -249,7 +325,7 @@ function openDetails() {
         :direction="list.direction"
         :error="error"
         :busy="busy"
-        :searching="!!list.query"
+        :searching="Boolean(list.query || list.activeFilterCount)"
         :rows="list.rows.length"
         :selected="list.marked.size"
         @sort="list.changeSort"
@@ -258,12 +334,16 @@ function openDetails() {
       >
         <MenuButton
           icon="eye"
+          class="mobile-only"
           :disabled="busy || !canViewDetails"
           @click="openDetails"
           @pointerenter="canViewDetails && warm(loadStoreAppDetailsDialog)"
           @focus="canViewDetails && warm(loadStoreAppDetailsDialog)"
         >
           {{ t.details }}
+        </MenuButton>
+        <MenuButton icon="filter" :disabled="busy" @click="openFiltersModal">
+          {{ t.storeFiltersMenu(list.activeFilterCount) }}
         </MenuButton>
         <MenuButton icon="library" :disabled="busy" @click="openDialog('source')">
           {{ t.storeSourceMenu }}
@@ -274,7 +354,7 @@ function openDetails() {
       v-if="detailsTarget"
       :key="detailsTarget.storeId + ':' + detailsTarget.bundleId"
       :store-id="detailsTarget.storeId"
-      :bundle-id="detailsTarget.bundleId"
+      :item-id="detailsTarget.bundleId"
       :name="detailsTarget.name"
       :icon="detailsTarget.icon"
       @close="detailsTarget = null"
@@ -286,7 +366,7 @@ function openDetails() {
       :names="downloading.names"
       :icons="downloading.icons"
       :busy="busy"
-      :error="error"
+      :error-code="errorCode"
       @close="((downloading = null), (errorCode = ''))"
       @confirm="startDownloads"
     />
@@ -298,12 +378,11 @@ function openDetails() {
   display: grid;
   gap: var(--s4);
 }
-.store-source-hint {
-  margin: 0;
-  font-size: var(--sm);
+.store-catalog-table th:nth-child(2) {
+  width: auto;
 }
 .store-catalog-table th:nth-child(3) {
-  width: 22%;
+  width: 24%;
 }
 .store-catalog-table th:nth-child(4) {
   width: 14%;

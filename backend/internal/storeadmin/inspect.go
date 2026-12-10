@@ -155,13 +155,13 @@ func inspectCandidate(ipaPath string, currentIdx storeindex.Index, allowSameVers
 }
 
 type preparedCandidate struct {
-	filePath  string
-	assetName string
-	appMeta   storeindex.App
-	version   storeindex.Version
-	iconName  string
-	iconPng   []byte
-	repacked  bool
+	filePath   string
+	assetName  string
+	bundleMeta storeindex.Bundle
+	version    storeindex.Version
+	iconName   string
+	iconPng    []byte
+	repacked   bool
 }
 
 func prepareCandidate(ctx context.Context, srcPath, dstDir, releaseId string, currentIdx storeindex.Index, allowSameVersion bool, inspectFn InspectIpaFunc) (preparedCandidate, error) {
@@ -267,13 +267,13 @@ func prepareCandidate(ctx context.Context, srcPath, dstDir, releaseId string, cu
 	if res.Details.ArtistId > 0 {
 		artistId = uint64(res.Details.ArtistId)
 	}
-	appMeta := storeindex.App{
-		BundleId:   checkRes.BundleId,
-		AppId:      checkRes.AppId,
-		Name:       checkRes.Name,
-		ArtistName: checkRes.ArtistName,
-		ArtistId:   artistId,
-		Icon:       iconName,
+	bundleMeta := storeindex.Bundle{
+		Id:            checkRes.BundleId,
+		AppStoreId:    checkRes.AppId,
+		Name:          checkRes.Name,
+		DeveloperName: checkRes.ArtistName,
+		DeveloperId:   artistId,
+		Icon:          iconName,
 	}
 	ver := storeindex.Version{
 		Version:    checkRes.Version,
@@ -288,13 +288,13 @@ func prepareCandidate(ctx context.Context, srcPath, dstDir, releaseId string, cu
 		},
 	}
 	return preparedCandidate{
-		filePath:  finalPath,
-		assetName: assetName,
-		appMeta:   appMeta,
-		version:   ver,
-		iconName:  iconName,
-		iconPng:   iconPng,
-		repacked:  repacked,
+		filePath:   finalPath,
+		assetName:  assetName,
+		bundleMeta: bundleMeta,
+		version:    ver,
+		iconName:   iconName,
+		iconPng:    iconPng,
+		repacked:   repacked,
 	}, nil
 }
 

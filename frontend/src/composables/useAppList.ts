@@ -8,6 +8,7 @@ import type {
   CatalogPage,
   CatalogView,
   Direction,
+  Filter,
   LibraryPage,
   LibrarySelectionResult,
   LibraryView,
@@ -34,6 +35,13 @@ export interface ListContext {
 
 // What a list adds to the shared paging, search, settings and selection.
 export interface ListHooks<Row> {
+  // Persist sort/direction/filter in server table_preferences (defaults to true).
+  persistSettings?: boolean
+  // Hidden default sort key activated whenever a non-empty search query is entered.
+  searchDefaultSort?: string
+  // Extra filter key string included in selection summary invalidation and search filter selection.
+  filterKey?: () => string
+  selectFilter?: () => Partial<Filter>
   // Rows shown besides the server page.
   rows?: (items: Row[]) => Row[]
   params?: (params: URLSearchParams, filter: boolean) => void
@@ -83,9 +91,6 @@ function normalize(resource: Resource, value: View): View {
   if (resource === 'catalog' && filterOf(view) && view.sort === 'status') {
     return viewOf(resource, 'name', 'asc', true)
   }
-  if (resource === 'store' && view.sort === 'status') {
-    return viewOf(resource, 'name', 'asc', false)
-  }
   return view
 }
 
@@ -99,7 +104,10 @@ export function useAppList<P extends Page>(
   type Row = P['items'][number]
   const alive = useAlive()
   const latest = useLatest()
-  let saved = normalize(resource, state.value.tables?.[resource]?.value ?? defViews[resource])
+  const persistSettings = hooks.persistSettings !== false
+  let saved = persistSettings
+    ? normalize(resource, state.value.tables?.[resource]?.value ?? defViews[resource])
+    : defViews[resource]
 
   const query = ref('')
   const sort = ref(saved.sort)
@@ -129,7 +137,9 @@ export function useAppList<P extends Page>(
   )
 
   const marked = ref(new Set<string>())
-  const summary = useSelectionSummary(marked, () => JSON.stringify([query.value, filter.value]))
+  const summary = useSelectionSummary(marked, () =>
+    JSON.stringify([query.value, filter.value, hooks.filterKey?.() ?? '']),
+  )
 
   const canSort = (key: string) => hooks.sortable?.(key, filter.value) ?? true
 
@@ -155,12 +165,17 @@ export function useAppList<P extends Page>(
   async function selectAll() {
     const search = query.value
     const filtered = filter.value
+    const filterKey = hooks.filterKey?.() ?? ''
+    const extra = hooks.selectFilter?.()
     const input: Selection = {
       ids: [],
       filter: {
         query: search,
         delisted: resource === 'catalog' && filtered,
         mine: resource === 'library' && filtered,
+        countries: extra?.countries ?? [],
+        categories: extra?.categories ?? [],
+        tags: extra?.tags ?? [],
       },
     }
     const suffix = hooks.selectQuery?.() ?? ''
@@ -168,7 +183,13 @@ export function useAppList<P extends Page>(
       selectionEndpoint[resource] + (suffix ? '?' + suffix : ''),
       input,
     )
-    if (!alive() || query.value !== search || filter.value !== filtered) return false
+    if (
+      !alive() ||
+      query.value !== search ||
+      filter.value !== filtered ||
+      (hooks.filterKey?.() ?? '') !== filterKey
+    )
+      return false
     setSelection(result.ids)
     hooks.matched?.(result)
     summary.rememberAll()
@@ -246,6 +267,7 @@ export function useAppList<P extends Page>(
     if (!canSort(key)) return
     direction.value = sort.value === key && direction.value === 'asc' ? 'desc' : 'asc'
     sort.value = key
+    manualSort = { sort: sort.value, direction: direction.value }
     pager.cursor.value = ''
     saveSettings()
     void load()
@@ -257,35 +279,42 @@ export function useAppList<P extends Page>(
     navigating.value = to
   }
 
-  const tableSettings = useTableSettings(
-    () => state.value.tables,
-    (table, incoming) => {
-      if (table !== resource) return
-      const value = normalize(resource, incoming as View)
-      if (
-        value.sort === saved.sort &&
-        value.direction === saved.direction &&
-        filterOf(value) === filterOf(saved)
+  const tableSettings = persistSettings
+    ? useTableSettings(
+        () => state.value.tables,
+        (table, incoming) => {
+          if (table !== resource) return
+          const value = normalize(resource, incoming as View)
+          if (
+            value.sort === saved.sort &&
+            value.direction === saved.direction &&
+            filterOf(value) === filterOf(saved)
+          )
+            return
+          apply((saved = value))
+          void load()
+        },
+        error,
       )
-        return
-      apply((saved = value))
-      void load()
-    },
-    error,
-  )
+    : null
 
   function saveSettings() {
     saved = viewOf(resource, sort.value, direction.value, filter.value)
-    tableSettings.save(resource, saved)
+    tableSettings?.save(resource, saved)
   }
 
   // Settings saved elsewhere must not look like the user's own filter change.
   let applying = false
+  let manualSort: { sort: string; direction: Direction } = {
+    sort: sort.value,
+    direction: direction.value,
+  }
 
   function apply(value: View) {
     applying = true
     sort.value = value.sort
     direction.value = value.direction
+    manualSort = { sort: value.sort, direction: value.direction }
     filter.value = filterOf(value)
     pager.cursor.value = ''
     applying = false
@@ -293,10 +322,22 @@ export function useAppList<P extends Page>(
 
   watch(
     [query, filter],
-    ([, filterNow], [, filterBefore]) => {
+    ([queryNow, filterNow], [queryBefore, filterBefore]) => {
       if (applying) return
       invalidate() // Ignore the old response during the search debounce, too.
       pager.cursor.value = ''
+      if (hooks.searchDefaultSort && queryNow !== queryBefore) {
+        if (queryNow.trim()) {
+          if (sort.value !== hooks.searchDefaultSort) {
+            manualSort = { sort: sort.value, direction: direction.value }
+          }
+          sort.value = hooks.searchDefaultSort
+          direction.value = 'asc'
+        } else if (sort.value === hooks.searchDefaultSort) {
+          sort.value = manualSort.sort
+          direction.value = manualSort.direction
+        }
+      }
       if (filterNow !== filterBefore) {
         if (!canSort(sort.value)) {
           sort.value = 'name'

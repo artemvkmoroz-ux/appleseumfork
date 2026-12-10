@@ -3,10 +3,13 @@ import { defPageSize, defVersionPageSize } from '../api/pagination.ts'
 import { browserStorage } from '../platform/browser.ts'
 
 const legacyVersionPageSize = 10
+const defFilterPageSize = 5
 
 export type PageSizeResource =
   | 'catalog'
   | 'store'
+  | 'storeFilters'
+  | 'detailsList'
   | 'library'
   | 'debug'
   | 'versions'
@@ -15,9 +18,15 @@ export type PageSizeResource =
   | 'shares'
   | 'drmKeys'
   | 'storeApps'
+  | 'storeProducts'
+  | 'storeCategories'
   | 'storeTags'
   | 'storeAppVersions'
+  | 'storeMemberProducts'
+  | 'storeMemberBundles'
   | 'storePickApps'
+  | 'storePickProducts'
+  | 'storePickCategories'
   | 'storePickTags'
   | 'storeAddBatch'
   | 'storeAddLibrary'
@@ -32,11 +41,18 @@ function storageKeys(resource: PageSizeResource) {
 
 function defSize(resource: PageSizeResource) {
   switch (resource) {
+    case 'storeFilters':
+    case 'detailsList':
+      return defFilterPageSize
     case 'versions':
     case 'storeDownloadVersions':
     case 'storeDetailsVersions':
     case 'storeAppVersions':
+    case 'storeMemberProducts':
+    case 'storeMemberBundles':
     case 'storePickApps':
+    case 'storePickProducts':
+    case 'storePickCategories':
     case 'storePickTags':
     case 'storeAddBatch':
     case 'storeAddLibrary':

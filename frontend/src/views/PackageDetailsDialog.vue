@@ -4,6 +4,7 @@ import { apiErrorCode } from '../api/errors.ts'
 import { api } from '../api/http.ts'
 import type { DrmKeySummary, PackageDetails, ProfileSummary } from '../api/types.ts'
 import { useAlive, useLatest } from '../composables/lifetime.ts'
+import { adminDraftStoreId } from '../composables/storeSourceStorage.ts'
 import { useAction } from '../composables/useAction.ts'
 import {
   codeSignDetailsBadge,
@@ -11,12 +12,16 @@ import {
   codeSignDetailsText,
   isCodeSignIntegrityBroken,
 } from '../composables/useCodeSignFormat.ts'
-import { bytes, date, formatVersion, purchaseDate } from '../i18n/format.ts'
-import { errorText, t, useErrorMessage } from '../i18n/index.ts'
+import { bytes, date, formatCountry, formatVersion, purchaseDate } from '../i18n/format.ts'
+import { allLocalizedValues, errorText, localizedText, t, useErrorMessage } from '../i18n/index.ts'
+import AppArtwork from '../components/AppArtwork.vue'
+import DetailsListModal, { type DetailsListItem } from '../components/DetailsListModal.vue'
 import Icon from '../components/Icon.vue'
 import LibraryVersionModal from '../components/LibraryVersionModal.vue'
 import MessageContent from '../components/MessageContent.vue'
 import Modal from '../components/Modal.vue'
+import ModalAppHeader from '../components/ModalAppHeader.vue'
+import StoreTagList from '../components/StoreTagList.vue'
 import OneTimeDrmDialog from './OneTimeDrmDialog.vue'
 import SinfAnalyzerSection from './SinfAnalyzerSection.vue'
 import { shouldRefreshCurrentAccountKeyForUnbind, type Tone } from './sinfFormat.ts'
@@ -39,6 +44,7 @@ const loading = ref(false)
 const loadError = ref('')
 const showAcquireKey = ref(false)
 const showVersionModal = ref(false)
+const listModal = ref<{ title: string; items: DetailsListItem[]; asTags: boolean } | null>(null)
 const sinfOpen = ref(false)
 const refreshedCurrentKeyForId = ref('')
 
@@ -87,7 +93,9 @@ watch(
   (id) => {
     activeId.value = id
     refreshedCurrentKeyForId.value = ''
+    showAcquireKey.value = false
     showVersionModal.value = false
+    listModal.value = null
     void load(id)
   },
   { immediate: true },
@@ -99,6 +107,8 @@ function openVersionModal() {
 
 function selectVersion(id: string) {
   showVersionModal.value = false
+  showAcquireKey.value = false
+  listModal.value = null
   if (id === activeId.value) return
   activeId.value = id
   refreshedCurrentKeyForId.value = ''
@@ -336,6 +346,66 @@ const versionText = computed(() => {
   return formatVersion(d.version, d.minimumOs, '')
 })
 
+const isProduct = computed(() => Boolean(details.value?.productId))
+
+const currentVersion = computed(
+  () => details.value?.versions.find((v) => v.id === details.value?.id) ?? null,
+)
+
+const currentBundleIcon = computed(
+  () => currentVersion.value?.icon || (!isProduct.value ? props.icon : '') || '',
+)
+
+const versionBarSubtitle = computed(() => {
+  const d = details.value
+  if (!d) return ''
+  if (isProduct.value) {
+    return [d.name, d.releasedAt ? versionText.value : ''].filter(Boolean).join('; ')
+  }
+  return d.releasedAt ? versionText.value : ''
+})
+
+const modalTitle = computed(() =>
+  isProduct.value ? t.value.appDetails : details.value?.name || props.name || t.value.appDetails,
+)
+
+const metaPreviewLimit = 2
+
+const visibleCategories = computed(() =>
+  (details.value?.categories ?? []).slice(0, metaPreviewLimit),
+)
+const extraCategoriesCount = computed(() =>
+  Math.max(0, (details.value?.categories?.length ?? 0) - metaPreviewLimit),
+)
+
+function openListModal(kind: 'categories' | 'tags' | 'bundleTags') {
+  const d = details.value
+  if (!d) return
+  if (kind === 'categories') {
+    listModal.value = {
+      title: t.value.detailsCategories,
+      asTags: false,
+      items: (d.categories ?? []).map((cat) => ({
+        id: cat.id,
+        label: localizedText(cat.name),
+        searchTerms: [...allLocalizedValues(cat.name), cat.id],
+      })),
+    }
+    return
+  }
+  const src = (kind === 'bundleTags' ? d.bundleTags : d.tags) ?? []
+  listModal.value = {
+    title: t.value.detailsTags,
+    asTags: true,
+    items: src.map((tag) => ({
+      id: tag.id,
+      label: localizedText(tag.name),
+      color: tag.color,
+      searchTerms: [...allLocalizedValues(tag.name), tag.id],
+    })),
+  }
+}
+
 const canManageUnbind = computed(() => {
   const d = details.value
   return Boolean(d && d.canManage && d.fairPlay.encrypted && d.fairPlay.sinf !== 'absent')
@@ -385,73 +455,53 @@ const canAddBindKey = computed(() =>
 </script>
 
 <template>
-  <Modal
-    wide
-    :dismissible="!actionBusy"
-    :title="details?.name || name || t.appDetails"
-    @close="emit('close')"
-  >
+  <Modal wide :dismissible="!actionBusy" :title="modalTitle" @close="emit('close')">
     <p v-if="loading && !details" class="muted" role="status">{{ t.detailsLoading }}</p>
     <MessageContent v-else-if="loadError" :code="loadError" @close="emit('close')" />
     <div v-else-if="details" class="package-details" :aria-busy="loading">
-      <div class="details-meta-card">
-        <dl class="details-meta-row">
-          <div class="details-meta-item">
-            <dt>{{ t.detailsBundleId }}</dt>
-            <dd class="mono">{{ details.bundle || t.noValue }}</dd>
+      <template v-if="isProduct">
+        <ModalAppHeader :name="details.productName || details.name" :icon="details.productIcon" />
+        <p class="muted mimicry-note mimicry-note-tight">{{ t.storeProductMimicryNote }}</p>
+      </template>
+
+      <div class="details-version-bar">
+        <span class="details-version-label">{{ t.detailsVersion }}</span>
+        <div class="details-version-row">
+          <div class="details-version-main">
+            <AppArtwork
+              v-if="isProduct"
+              :src="currentBundleIcon"
+              class="app-icon-mini bundle-icon"
+            />
+            <div class="details-bundle-copy">
+              <div class="details-version-title">
+                <strong>
+                  {{
+                    details.releasedAt ? purchaseDate(details.releasedAt) : versionText || t.noValue
+                  }}
+                </strong>
+                <StoreTagList
+                  v-if="isProduct && (details.bundleTags?.length ?? 0) > 0"
+                  :tags="details.bundleTags"
+                  :limit="metaPreviewLimit"
+                  :more-disabled="loading"
+                  @more="openListModal('bundleTags')"
+                />
+              </div>
+              <small v-if="versionBarSubtitle" class="muted">{{ versionBarSubtitle }}</small>
+            </div>
           </div>
-          <div v-if="details.developer || details.developerUrl" class="details-meta-item">
-            <dt>{{ t.detailsDeveloper }}</dt>
-            <dd>
-              <a
-                v-if="details.developerUrl"
-                class="details-meta-link"
-                :href="details.developerUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {{ details.developer || details.developerUrl }}
-              </a>
-              <template v-else>{{ details.developer }}</template>
-            </dd>
-          </div>
-          <div class="details-meta-item details-meta-compact">
-            <dt>{{ t.detailsSource }}</dt>
-            <dd :title="details.sourceStore || undefined">{{ sourceLabel }}</dd>
-          </div>
-        </dl>
-        <dl class="details-meta-row">
-          <div class="details-meta-item details-meta-compact">
-            <dt>{{ t.detailsVersion }}</dt>
-            <dd v-if="(details.versions?.length ?? 0) > 1" class="tabular">
-              <button
-                type="button"
-                class="details-version-trigger"
-                :disabled="actionBusy || loading"
-                @click="openVersionModal"
-              >
-                <span>{{ versionText || t.noValue }}</span>
-                <span class="details-version-more">
-                  {{ t.moreVersions(details.versions.length - 1) }}
-                </span>
-                <Icon name="down" :size="14" />
-              </button>
-            </dd>
-            <dd v-else class="tabular">{{ versionText || t.noValue }}</dd>
-          </div>
-          <div v-if="details.releasedAt" class="details-meta-item details-meta-compact">
-            <dt>{{ t.detailsReleased }}</dt>
-            <dd class="tabular">{{ purchaseDate(details.releasedAt) }}</dd>
-          </div>
-          <div class="details-meta-item details-meta-compact">
-            <dt>{{ t.detailsSize }}</dt>
-            <dd class="tabular">{{ bytes(details.size) }}</dd>
-          </div>
-          <div class="details-meta-item details-meta-compact">
-            <dt>{{ t.detailsAdded }}</dt>
-            <dd class="tabular">{{ date(details.createdAt) }}</dd>
-          </div>
-        </dl>
+          <button
+            v-if="(details.versions?.length ?? 0) > 1"
+            type="button"
+            class="details-version-trigger tabular"
+            :disabled="actionBusy || loading"
+            @click="openVersionModal"
+          >
+            <span>{{ t.andMore(details.versions.length - 1) }}</span>
+            <Icon name="down" :size="14" />
+          </button>
+        </div>
       </div>
 
       <div class="details-status-list">
@@ -558,6 +608,80 @@ const canAddBindKey = computed(() =>
         </div>
       </div>
 
+      <dl class="details-meta-grid">
+        <div class="details-meta-item">
+          <dt>{{ t.detailsBundleId }}</dt>
+          <dd class="mono">{{ details.bundle || t.noValue }}</dd>
+        </div>
+        <div v-if="details.developer || details.developerUrl" class="details-meta-item">
+          <dt>{{ t.detailsDeveloper }}</dt>
+          <dd>
+            <a
+              v-if="details.developerUrl"
+              class="details-meta-link"
+              :href="details.developerUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {{ details.developer || details.developerUrl }}
+            </a>
+            <template v-else>{{ details.developer }}</template>
+          </dd>
+        </div>
+        <div class="details-meta-item">
+          <dt>{{ t.detailsSource }}</dt>
+          <dd v-if="details.source === 'store' && details.sourceStore" :title="details.sourceStore">
+            <span class="details-source-main">{{ t.detailsSourceStore }}</span>
+            <span class="details-source-sub">
+              {{
+                details.sourceStore === adminDraftStoreId ? t.storeDraftSource : details.sourceStore
+              }}
+            </span>
+          </dd>
+          <dd v-else :title="details.sourceStore || undefined">{{ sourceLabel }}</dd>
+        </div>
+        <div class="details-meta-item">
+          <dt>{{ t.detailsSize }}</dt>
+          <dd class="tabular">{{ bytes(details.size) }}</dd>
+        </div>
+        <div class="details-meta-item">
+          <dt>{{ t.detailsAdded }}</dt>
+          <dd class="tabular">{{ date(details.createdAt) }}</dd>
+        </div>
+        <div v-if="details.country" class="details-meta-item">
+          <dt>{{ t.detailsCountry }}</dt>
+          <dd>{{ formatCountry(details.country) }}</dd>
+        </div>
+        <div v-if="(details.categories?.length ?? 0) > 0" class="details-meta-item">
+          <dt>{{ t.detailsCategories }}</dt>
+          <dd>
+            <span>{{ visibleCategories.map((c) => localizedText(c.name)).join(', ') }}</span>
+            <template v-if="extraCategoriesCount > 0">
+              {{ ' ' }}
+              <button
+                type="button"
+                class="details-more-link"
+                :disabled="loading"
+                @click="openListModal('categories')"
+              >
+                {{ t.andMore(extraCategoriesCount) }}
+              </button>
+            </template>
+          </dd>
+        </div>
+        <div v-if="(details.tags?.length ?? 0) > 0" class="details-meta-item">
+          <dt>{{ t.detailsTags }}</dt>
+          <dd>
+            <StoreTagList
+              :tags="details.tags"
+              :limit="metaPreviewLimit"
+              :more-disabled="loading"
+              @more="openListModal('tags')"
+            />
+          </dd>
+        </div>
+      </dl>
+
       <SinfAnalyzerSection
         v-model="sinfOpen"
         :sinfs="details.sinfs"
@@ -567,13 +691,21 @@ const canAddBindKey = computed(() =>
     </div>
     <LibraryVersionModal
       v-if="showVersionModal && details && details.versions?.length > 1"
-      :app-name="details.name"
-      :app-icon="icon"
+      :app-name="details.productName || details.name"
+      :app-icon="isProduct ? details.productIcon : currentBundleIcon"
       :versions="details.versions"
       mode="single"
       :selected="[details.id]"
+      :is-product="isProduct"
       @select="selectVersion"
       @close="showVersionModal = false"
+    />
+    <DetailsListModal
+      v-if="listModal"
+      :title="listModal.title"
+      :items="listModal.items"
+      :as-tags="listModal.asTags"
+      @close="listModal = null"
     />
     <OneTimeDrmDialog
       v-if="!serviceMode && showAcquireKey"
@@ -588,78 +720,118 @@ const canAddBindKey = computed(() =>
 .package-details {
   display: flex;
   flex-direction: column;
-  gap: var(--s4);
+  gap: var(--s3);
   font-size: var(--sm);
 }
-.details-meta-card {
+.mimicry-note-tight {
+  margin-top: calc(-1 * var(--s1));
+}
+.details-version-bar {
   display: flex;
   flex-direction: column;
+  gap: var(--s1);
+  padding: 10px var(--s3);
+  border-radius: var(--r2);
+  background: var(--soft);
+  border: 1px solid var(--subtle-line);
+}
+.details-version-label {
+  font-size: var(--xs);
+  color: var(--muted);
+}
+.details-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s3);
+}
+.details-version-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s2);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.bundle-icon {
+  margin-top: 2px;
+}
+.details-bundle-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--sm);
+}
+.details-version-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s2);
+}
+.details-version-title .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.details-version-title .details-more-link {
+  font-size: var(--xs);
+}
+.details-bundle-copy strong {
+  font-weight: var(--medium);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.details-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--s3) var(--s4);
+  margin: 0;
+  padding: 10px var(--s3);
   background: var(--soft);
   border: 1px solid var(--subtle-line);
   border-radius: var(--r2);
 }
-.details-meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: var(--s3) var(--s6);
-  margin: 0;
-  padding: var(--s3) var(--s4);
+.details-source-main {
+  display: block;
 }
-.details-meta-row + .details-meta-row {
-  border-top: 1px solid var(--subtle-line);
+.details-source-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--xs);
+  font-weight: var(--normal);
+  color: var(--muted);
 }
 .details-meta-item {
-  flex: 0 1 auto;
   min-width: 0;
 }
-.details-meta-compact {
-  flex: 0 0 auto;
-}
 .details-meta-item dt {
-  font-size: var(--sm);
+  font-size: var(--xs);
   color: var(--muted);
   white-space: nowrap;
 }
 .details-meta-item dd {
-  margin: var(--s1) 0 0;
+  margin: 2px 0 0;
   font-size: var(--sm);
   font-weight: var(--medium);
   overflow-wrap: anywhere;
 }
-.details-meta-compact dd {
-  white-space: nowrap;
-}
 .details-version-trigger {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: var(--s1);
   min-height: 0;
-  padding: 2px var(--s2);
-  margin: -2px calc(-1 * var(--s2));
+  padding: var(--s1) var(--s2);
+  margin: 0;
   border: 1px solid var(--subtle-line);
   border-radius: var(--r1);
   background: var(--surface);
-  font: inherit;
-  color: inherit;
+  font-size: var(--xs);
+  font-weight: var(--medium);
+  color: var(--text);
 }
 .details-version-trigger:not(:disabled):hover {
   border-color: var(--accent);
-}
-.details-version-more {
-  color: var(--muted);
-  font-weight: var(--normal);
-}
-.details-meta-link {
-  color: var(--accent);
-  text-decoration: none;
-}
-.details-meta-link:hover {
-  text-decoration: underline;
-}
-.tabular {
-  font-variant-numeric: tabular-nums;
 }
 .details-status-list {
   border: 1px solid var(--subtle-line);
@@ -672,7 +844,7 @@ const canAddBindKey = computed(() =>
   align-items: center;
   justify-content: space-between;
   gap: var(--s3) var(--s4);
-  padding: var(--s3) var(--s4);
+  padding: 10px var(--s3);
   min-width: 0;
 }
 .status-row + .status-row {
@@ -734,23 +906,21 @@ const canAddBindKey = computed(() =>
 .details-action-error {
   font-size: var(--xs);
 }
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  overflow-wrap: anywhere;
-}
 @media (max-width: 820px) {
-  .details-meta-row {
-    display: grid;
+  .details-meta-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--s3) var(--s4);
   }
 }
 @media (max-width: 600px) {
-  .details-meta-row {
+  .details-version-bar,
+  .details-meta-grid,
+  .status-row {
+    padding: var(--s2) var(--s3);
+  }
+  .details-meta-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .details-meta-item dt,
-  .details-meta-compact dd {
+  .details-meta-item dt {
     white-space: normal;
   }
   .status-row {

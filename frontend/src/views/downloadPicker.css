@@ -71,6 +71,9 @@
 .version-option {
   font-size: var(--sm);
 }
+.version-option > span {
+  min-width: 0;
+}
 .version-label {
   display: inline-flex;
   flex-wrap: wrap;
@@ -140,12 +143,21 @@
     padding: var(--s2) var(--s3);
     padding-left: calc(var(--s3) + 18px + var(--s3));
   }
+  .download-picker .version-table tbody tr:has(.version-option-icon) {
+    padding-left: calc(var(--s3) + 18px + var(--s3) + 24px + var(--s2));
+  }
   .download-picker .version-option {
     min-height: 0;
   }
   .download-picker .version-option input[type='radio'] {
     position: absolute;
     left: var(--s3);
+    top: 50%;
+    transform: translateY(-50%);
+  }
+  .download-picker .version-option .version-option-icon {
+    position: absolute;
+    left: calc(var(--s3) + 18px + var(--s3));
     top: 50%;
     transform: translateY(-50%);
   }
@@ -166,7 +178,7 @@
 @media (min-width: 601px) and (hover: hover) and (pointer: fine) {
   .modal:has(.download-picker) {
     --control: 36px;
-    max-width: 440px;
+    max-width: 500px;
   }
   .modal:has(.download-picker) .modal-header {
     padding: var(--s3) var(--s4);

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, reactive, ref, toRef, useTemplateRef, watch } from 'vue'
 import { apiErrorCode } from '../api/errors.ts'
+import { emptyFilter } from '../api/filters.ts'
 import { api } from '../api/http.ts'
 import { fetchState } from '../api/state.ts'
 import type {
@@ -117,7 +118,12 @@ const confirmation = computed(() => {
     title: all ? t.value.confirmDeleteAll : t.value.confirmDelete,
     confirm: (stopShares = false) =>
       remove(
-        all ? { ids: [], filter: { query: '', delisted: false, mine: false } } : selection(),
+        all
+          ? {
+              ids: [],
+              filter: emptyFilter(),
+            }
+          : selection(),
         stopShares,
       ),
   }
@@ -671,7 +677,7 @@ function retryDownloads(ids: string[], task: string) {
           {{ t.importIpa }}
         </MenuButton>
         <MenuButton
-          v-if="state.account && !state.mode.service && list.canRetry"
+          v-if="list.canRetry"
           icon="refresh"
           :disabled="busy"
           :busy="busyTask === 'retry'"

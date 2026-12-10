@@ -293,6 +293,9 @@ tr.selectable:hover {
     padding: var(--s2);
     border-top: 1px solid var(--subtle-line);
   }
+  tbody tr:has(> td:only-child) {
+    grid-template-columns: minmax(0, 1fr);
+  }
   tbody tr:first-child {
     border-top: 0;
   }
@@ -313,6 +316,12 @@ tr.selectable:hover {
     gap: var(--s2);
   }
   .data-table.dense-table td {
+    padding: 0;
+  }
+  .data-table .table-placeholder {
+    padding: var(--s3) var(--s2);
+  }
+  .data-table .table-placeholder.table-empty:has(> .empty) {
     padding: 0;
   }
 

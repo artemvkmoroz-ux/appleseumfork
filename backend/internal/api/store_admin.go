@@ -16,19 +16,71 @@ import (
 	"appleseum/backend/internal/library"
 	"appleseum/backend/internal/rawlog"
 	"appleseum/backend/internal/storeadmin"
-	"appleseum/backend/internal/storeindex"
 	"appleseum/backend/internal/wire"
 )
 
 const (
-	storeUploadTimeout = 30 * time.Minute
-	storeLibraryLimit  = 200
+	storeUploadTimeout      = 30 * time.Minute
+	storeLibraryLimit       = 200
+	maxAdminIconUploadBytes = 8_388_608
 )
 
+func storeAdminOut[Out any](a *Server, status int, op func(r *http.Request, v visit) (Out, error)) endpoint {
+	return out(status, func(r *http.Request, v visit) (Out, error) {
+		var zero Out
+		if a.storeAdmin == nil {
+			return zero, fault.NotFound
+		}
+		return op(r, v)
+	})
+}
+
+func storeAdminIn[In validated, Out any](a *Server, status int, op func(r *http.Request, v visit, input In) (Out, error)) endpoint {
+	return in(status, func(r *http.Request, v visit, input In) (Out, error) {
+		var zero Out
+		if a.storeAdmin == nil {
+			return zero, fault.NotFound
+		}
+		return op(r, v, input)
+	})
+}
+
+func storeAdminRepoOut[Out any](a *Server, status int, op func(r *http.Request, v visit, owner, repo string) (Out, error)) endpoint {
+	return storeAdminOut(a, status, func(r *http.Request, v visit) (Out, error) {
+		var zero Out
+		owner, repo, err := storeRepoPath(r)
+		if err != nil {
+			return zero, err
+		}
+		return op(r, v, owner, repo)
+	})
+}
+
+func storeAdminRepoIn[In validated, Out any](a *Server, status int, op func(r *http.Request, v visit, owner, repo string, input In) (Out, error)) endpoint {
+	return storeAdminIn(a, status, func(r *http.Request, v visit, input In) (Out, error) {
+		var zero Out
+		owner, repo, err := storeRepoPath(r)
+		if err != nil {
+			return zero, err
+		}
+		return op(r, v, owner, repo, input)
+	})
+}
+
+func storeAdminRepoRaw(a *Server, op func(w http.ResponseWriter, r *http.Request, v visit, owner, repo string) error, request any, responses ...any) endpoint {
+	return raw(func(w http.ResponseWriter, r *http.Request, v visit) error {
+		if a.storeAdmin == nil {
+			return fault.NotFound
+		}
+		owner, repo, err := storeRepoPath(r)
+		if err != nil {
+			return err
+		}
+		return op(w, r, v, owner, repo)
+	}, request, responses...)
+}
+
 func (a *Server) storeAdminLibrary(r *http.Request, v visit) (wire.LibraryPage, error) {
-	if a.storeAdmin == nil {
-		return wire.LibraryPage{}, fault.NotFound
-	}
 	search := strings.TrimSpace(r.URL.Query().Get("q"))
 	items, err := a.db.ReadyPackages(r.Context(), v.actor.Scope(), search, storeLibraryLimit)
 	if err != nil {
@@ -44,95 +96,40 @@ func (a *Server) storeAdminLibrary(r *http.Request, v visit) (wire.LibraryPage, 
 }
 
 func (a *Server) storeAdminList(r *http.Request, _ visit) (wire.StoreList, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreList{}, fault.NotFound
-	}
 	return a.storeAdmin.ListStores(r.Context())
 }
 
 func (a *Server) storeAdminAddStore(r *http.Request, _ visit, input wire.StoreRepoRef) (wire.StoreOverview, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreOverview{}, fault.NotFound
-	}
 	return a.storeAdmin.AddStore(r.Context(), input.Owner, input.Repo)
 }
 
-func (a *Server) storeAdminRemoveStore(r *http.Request, _ visit) (none, error) {
-	if a.storeAdmin == nil {
-		return none{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return none{}, err
-	}
+func (a *Server) storeAdminRemoveStore(_ *http.Request, _ visit, owner, repo string) (none, error) {
 	return none{}, a.storeAdmin.RemoveStore(owner, repo)
 }
 
-func (a *Server) storeAdminOverview(r *http.Request, _ visit) (wire.StoreOverview, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreOverview{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return wire.StoreOverview{}, err
-	}
+func (a *Server) storeAdminOverview(r *http.Request, _ visit, owner, repo string) (wire.StoreOverview, error) {
 	return a.storeAdmin.Overview(r.Context(), owner, repo)
 }
 
-func (a *Server) storeAdminSetToken(r *http.Request, _ visit, input wire.StoreTokenRequest) (wire.StoreTokenCheckResult, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreTokenCheckResult{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return wire.StoreTokenCheckResult{}, err
-	}
+func (a *Server) storeAdminSetToken(r *http.Request, _ visit, owner, repo string, input wire.StoreTokenRequest) (wire.StoreTokenCheckResult, error) {
 	return a.storeAdmin.SetToken(r.Context(), owner, repo, input.Token)
 }
 
-func (a *Server) storeAdminDeleteToken(r *http.Request, _ visit) (none, error) {
-	if a.storeAdmin == nil {
-		return none{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return none{}, err
-	}
+func (a *Server) storeAdminDeleteToken(r *http.Request, _ visit, owner, repo string) (none, error) {
 	return none{}, a.storeAdmin.DeleteToken(r.Context(), owner, repo)
 }
 
-func (a *Server) storeAdminCheckToken(r *http.Request, _ visit) (wire.StoreTokenCheckResult, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreTokenCheckResult{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return wire.StoreTokenCheckResult{}, err
-	}
+func (a *Server) storeAdminCheckToken(r *http.Request, _ visit, owner, repo string) (wire.StoreTokenCheckResult, error) {
 	return a.storeAdmin.CheckToken(r.Context(), owner, repo)
 }
 
-func (a *Server) storeAdminSync(r *http.Request, _ visit) (wire.StoreOverview, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreOverview{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return wire.StoreOverview{}, err
-	}
+func (a *Server) storeAdminSync(r *http.Request, _ visit, owner, repo string) (wire.StoreOverview, error) {
 	return a.storeAdmin.Sync(r.Context(), owner, repo)
 }
 
-func (a *Server) storeAdminIcon(w http.ResponseWriter, r *http.Request, _ visit) error {
-	if a.storeAdmin == nil {
-		return fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return err
-	}
+func (a *Server) storeAdminIcon(w http.ResponseWriter, r *http.Request, _ visit, owner, repo string) error {
 	name := r.PathValue("name")
-	if !storeindex.ValidIconName(name) {
+	if !wire.ValidIconName(name) {
 		return fault.NotFound
 	}
 	raw, err := a.storeAdmin.IconBytes(owner, repo, name)
@@ -145,31 +142,16 @@ func (a *Server) storeAdminIcon(w http.ResponseWriter, r *http.Request, _ visit)
 	return nil
 }
 
-func (a *Server) storeAdminCheckLibrary(r *http.Request, v visit) (wire.StoreCheckResult, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreCheckResult{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return wire.StoreCheckResult{}, err
-	}
+func (a *Server) storeAdminCheckLibrary(r *http.Request, v visit, owner, repo string) (wire.StoreCheckResult, error) {
 	defer a.library.LockFilesRead()()
 	path, err := a.resolveLibraryIpaPath(r, v.actor.Scope(), r.PathValue("id"))
 	if err != nil {
 		return wire.StoreCheckResult{}, err
 	}
-	allowSame := queryBool(r, "allowSameVersion")
-	return a.storeAdmin.CheckIpa(r.Context(), owner, repo, path, allowSame)
+	return a.storeAdmin.CheckIpa(r.Context(), owner, repo, path, queryBool(r, "allowSameVersion"))
 }
 
-func (a *Server) storeAdminAddLibrary(w http.ResponseWriter, r *http.Request, v visit) error {
-	if a.storeAdmin == nil {
-		return fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return err
-	}
+func (a *Server) storeAdminAddLibrary(w http.ResponseWriter, r *http.Request, v visit, owner, repo string) error {
 	opts, err := decode[wire.StoreAddOptions](w, r)
 	if err == nil {
 		err = opts.Validate()
@@ -185,14 +167,7 @@ func (a *Server) storeAdminAddLibrary(w http.ResponseWriter, r *http.Request, v 
 	return a.runStoreAdd(w, r, owner, repo, path, opts)
 }
 
-func (a *Server) storeAdminCheckUpload(w http.ResponseWriter, r *http.Request, _ visit) error {
-	if a.storeAdmin == nil {
-		return fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return err
-	}
+func (a *Server) storeAdminCheckUpload(w http.ResponseWriter, r *http.Request, _ visit, owner, repo string) error {
 	tmpPath, err := a.receiveStoreUpload(w, r)
 	if err != nil {
 		return err
@@ -207,15 +182,11 @@ func (a *Server) storeAdminCheckUpload(w http.ResponseWriter, r *http.Request, _
 	return nil
 }
 
-func (a *Server) storeAdminAddUpload(w http.ResponseWriter, r *http.Request, _ visit) error {
-	if a.storeAdmin == nil {
-		return fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return err
-	}
+func (a *Server) storeAdminAddUpload(w http.ResponseWriter, r *http.Request, _ visit, owner, repo string) error {
 	opts := wire.StoreAddOptions{
+		ProductId:        strings.TrimSpace(r.URL.Query().Get("productId")),
+		Country:          strings.TrimSpace(r.URL.Query().Get("country")),
+		CategoryIds:      splitQueryCsv(r, "categoryIds"),
 		TagIds:           splitQueryCsv(r, "tagIds"),
 		AllowSameVersion: queryBool(r, "allowSameVersion"),
 	}
@@ -237,27 +208,13 @@ func (a *Server) runStoreAdd(w http.ResponseWriter, r *http.Request, owner, repo
 	})
 }
 
-func (a *Server) storeAdminPushDraft(w http.ResponseWriter, r *http.Request, _ visit) error {
-	if a.storeAdmin == nil {
-		return fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return err
-	}
+func (a *Server) storeAdminPushDraft(w http.ResponseWriter, r *http.Request, _ visit, owner, repo string) error {
 	return runStoreStream(w, r, wire.StoreAddSyncing, func(emit func(wire.StoreAddEvent)) (wire.StoreOverview, error) {
 		return a.storeAdmin.StartPush(r.Context(), owner, repo, emit)
 	})
 }
 
-func (a *Server) storeAdminWatchPush(w http.ResponseWriter, r *http.Request, _ visit) error {
-	if a.storeAdmin == nil {
-		return fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return err
-	}
+func (a *Server) storeAdminWatchPush(w http.ResponseWriter, r *http.Request, _ visit, owner, repo string) error {
 	return runStoreStream(w, r, wire.StoreAddSyncing, func(emit func(wire.StoreAddEvent)) (wire.StoreOverview, error) {
 		return a.storeAdmin.WatchPush(r.Context(), owner, repo, emit)
 	})
@@ -326,71 +283,79 @@ func (s *storeAddStream) send(event wire.StoreAddEvent) {
 	}
 }
 
-func (a *Server) storeAdminRemoveVersion(r *http.Request, _ visit) (wire.StoreOverview, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreOverview{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return wire.StoreOverview{}, err
-	}
+func (a *Server) storeAdminRemoveVersion(r *http.Request, _ visit, owner, repo string) (wire.StoreOverview, error) {
 	bundleId := r.PathValue("bundleId")
 	cdHash := r.PathValue("cdHash")
-	if bundleId == "" || !wire.Text(bundleId, wire.MaxBundleIdLength) || !storeindex.ValidCdHash(cdHash) {
+	if bundleId == "" || !wire.Text(bundleId, wire.MaxBundleIdLength) || !wire.ValidCdHash(cdHash) {
 		return wire.StoreOverview{}, fault.InvalidRequest
 	}
 	return a.storeAdmin.RemoveVersion(r.Context(), owner, repo, bundleId, cdHash)
 }
 
-func (a *Server) storeAdminSaveTag(r *http.Request, _ visit, input wire.StoreTagSaveRequest) (wire.StoreOverview, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreOverview{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
+func (a *Server) storeAdminUploadIcon(r *http.Request, _ visit, owner, repo string) (wire.StoreIconUploadResult, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxAdminIconUploadBytes+1))
 	if err != nil {
-		return wire.StoreOverview{}, err
+		return wire.StoreIconUploadResult{}, fault.InvalidRequest
 	}
+	if len(raw) > maxAdminIconUploadBytes {
+		return wire.StoreIconUploadResult{}, fault.ImportTooLarge
+	}
+	return a.storeAdmin.UploadIcon(owner, repo, raw)
+}
+
+func (a *Server) storeAdminSaveCategory(r *http.Request, _ visit, owner, repo string, input wire.StoreCategorySaveRequest) (wire.StoreOverview, error) {
+	return a.storeAdmin.SaveCategory(r.Context(), owner, repo, input)
+}
+
+func (a *Server) storeAdminDeleteCategory(r *http.Request, _ visit, owner, repo string) (wire.StoreOverview, error) {
+	catId := strings.ToLower(strings.TrimSpace(r.PathValue("id")))
+	if !wire.ValidCategoryId(catId) {
+		return wire.StoreOverview{}, fault.InvalidRequest
+	}
+	return a.storeAdmin.DeleteCategory(r.Context(), owner, repo, catId)
+}
+
+func (a *Server) storeAdminSaveProduct(r *http.Request, _ visit, owner, repo string, input wire.StoreProductSaveRequest) (wire.StoreOverview, error) {
+	return a.storeAdmin.SaveProduct(r.Context(), owner, repo, input)
+}
+
+func (a *Server) storeAdminDeleteProduct(r *http.Request, _ visit, owner, repo string) (wire.StoreOverview, error) {
+	prodId := r.PathValue("id")
+	if !wire.ValidProductId(prodId) {
+		return wire.StoreOverview{}, fault.InvalidRequest
+	}
+	return a.storeAdmin.DeleteProduct(r.Context(), owner, repo, prodId)
+}
+
+func (a *Server) storeAdminSaveTag(r *http.Request, _ visit, owner, repo string, input wire.StoreTagSaveRequest) (wire.StoreOverview, error) {
 	return a.storeAdmin.SaveTag(r.Context(), owner, repo, input)
 }
 
-func (a *Server) storeAdminDeleteTag(r *http.Request, _ visit) (wire.StoreOverview, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreOverview{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return wire.StoreOverview{}, err
-	}
+func (a *Server) storeAdminDeleteTag(r *http.Request, _ visit, owner, repo string) (wire.StoreOverview, error) {
 	tagId := r.PathValue("id")
-	if !storeindex.ValidTagId(tagId) {
+	if !wire.ValidTagId(tagId) {
 		return wire.StoreOverview{}, fault.InvalidRequest
 	}
 	return a.storeAdmin.DeleteTag(r.Context(), owner, repo, tagId)
 }
 
-func (a *Server) storeAdminUpdateApp(r *http.Request, _ visit, input wire.StoreAppUpdateRequest) (wire.StoreOverview, error) {
-	if a.storeAdmin == nil {
-		return wire.StoreOverview{}, fault.NotFound
-	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return wire.StoreOverview{}, err
-	}
+func (a *Server) storeAdminUpdateBundle(r *http.Request, _ visit, owner, repo string, input wire.StoreBundleUpdateRequest) (wire.StoreOverview, error) {
 	bundleId := r.PathValue("bundleId")
 	if bundleId == "" || !wire.Text(bundleId, wire.MaxBundleIdLength) {
 		return wire.StoreOverview{}, fault.InvalidRequest
 	}
-	return a.storeAdmin.UpdateApp(r.Context(), owner, repo, bundleId, input)
+	return a.storeAdmin.UpdateBundle(r.Context(), owner, repo, bundleId, input)
 }
 
-func (a *Server) storeAdminPublish(r *http.Request, _ visit) (wire.StorePublishResult, error) {
-	if a.storeAdmin == nil {
-		return wire.StorePublishResult{}, fault.NotFound
+func (a *Server) storeAdminDeleteBundle(r *http.Request, _ visit, owner, repo string) (wire.StoreOverview, error) {
+	bundleId := r.PathValue("bundleId")
+	if bundleId == "" || !wire.Text(bundleId, wire.MaxBundleIdLength) {
+		return wire.StoreOverview{}, fault.InvalidRequest
 	}
-	owner, repo, err := storeRepoPath(r)
-	if err != nil {
-		return wire.StorePublishResult{}, err
-	}
+	return a.storeAdmin.DeleteBundle(r.Context(), owner, repo, bundleId)
+}
+
+func (a *Server) storeAdminPublish(r *http.Request, _ visit, owner, repo string) (wire.StorePublishResult, error) {
 	return a.storeAdmin.Publish(r.Context(), owner, repo)
 }
 
@@ -469,7 +434,7 @@ func (a *Server) receiveStoreUpload(w http.ResponseWriter, r *http.Request) (str
 	_ = controller.SetReadDeadline(time.Now().Add(storeUploadTimeout))
 	defer controller.SetReadDeadline(time.Time{})
 
-	uploadsDir := filepath.Join(a.db.Directory(), "store-admin", ".uploads")
+	uploadsDir := a.storeAdmin.UploadsDir()
 	if err := os.MkdirAll(uploadsDir, 0o700); err != nil {
 		return "", err
 	}

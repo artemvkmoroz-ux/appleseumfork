@@ -158,7 +158,18 @@ defineExpose({ refresh: shares.refresh })
             <AppArtwork :src="row.icon" />
             <div class="share-info">
               <strong>{{ row.name }}</strong>
-              <span v-if="row.count > 1" class="muted">{{ t.moreSharedFiles(row.count - 1) }}</span>
+              <span
+                v-if="
+                  row.count === 1 &&
+                  row.items?.[0]?.productId &&
+                  row.items[0].bundleName &&
+                  row.items[0].bundleName !== row.name
+                "
+                class="app-meta"
+              >
+                {{ row.items[0].bundleName }}
+              </span>
+              <span v-if="row.count > 1" class="muted">{{ t.andMore(row.count - 1) }}</span>
               <span v-if="row.targetAccount" class="app-meta share-target-meta">
                 {{ row.targetAccount }}
               </span>

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"slices"
 
 	"appleseum/backend/internal/wire"
 )
@@ -32,7 +33,11 @@ func (d *Db) Tables(ctx context.Context, sessionId string) (wire.Tables, error) 
 		case wire.CatalogTable:
 			tables.Catalog = wire.Saved[wire.CatalogView]{Value: wire.CatalogView{Sort: v.sort, Direction: v.direction, Delisted: v.delisted}, Revision: v.revision}
 		case wire.StoreTable:
-			tables.Store = wire.Saved[wire.StoreView]{Value: wire.StoreView{Sort: v.sort, Direction: v.direction}, Revision: v.revision}
+			sortKey, dir := v.sort, v.direction
+			if !slices.Contains(wire.StoreSortKeys, sortKey) {
+				sortKey, dir = "name", wire.Ascending
+			}
+			tables.Store = wire.Saved[wire.StoreView]{Value: wire.StoreView{Sort: sortKey, Direction: dir}, Revision: v.revision}
 		case wire.LibraryTable:
 			tables.Library = wire.Saved[wire.LibraryView]{Value: wire.LibraryView{Sort: v.sort, Direction: v.direction, Mine: v.mine}, Revision: v.revision}
 		case wire.SharesTable:
@@ -80,7 +85,7 @@ func (s Scope) Sortable(table wire.Table, key string) bool {
 	case wire.CatalogTable:
 		sorts = s.catalogSorts()
 	case wire.StoreTable:
-		return oneOfSort(key, "name", "status", "version", "size", "releasedAt")
+		return slices.Contains(wire.StoreSortKeys, key)
 	case wire.LibraryTable:
 		sorts = librarySorts
 	case wire.SharesTable:
@@ -88,13 +93,4 @@ func (s Scope) Sortable(table wire.Table, key string) bool {
 	}
 	_, ok := sorts[key]
 	return ok
-}
-
-func oneOfSort(key string, allowed ...string) bool {
-	for _, item := range allowed {
-		if key == item {
-			return true
-		}
-	}
-	return false
 }

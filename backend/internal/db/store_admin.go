@@ -245,6 +245,33 @@ func (d *StoreAdminDb) SaveLocalState(ctx context.Context, indexYaml, pendingJso
 	return err
 }
 
+// BackfillVersionMeta records historical version metadata only when absent, in a single transaction,
+// so syncing newer releases does not overwrite older versions' names or icons.
+func (d *StoreAdminDb) BackfillVersionMeta(ctx context.Context, items []StoreVersionMeta) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := d.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO version_meta(bundle_id,cd_hash,app_id,name,artist_name,artist_id,icon) VALUES(?,?,?,?,?,?,?)
+		 ON CONFLICT(bundle_id,cd_hash) DO NOTHING`,
+	)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, meta := range items {
+		if _, err := stmt.ExecContext(ctx, meta.BundleId, meta.CdHash, int64(meta.AppId), meta.Name, meta.ArtistName, int64(meta.ArtistId), meta.Icon); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // UpsertVersionMeta stores or updates cached metadata for a single (bundleId, cdHash) build.
 func (d *StoreAdminDb) UpsertVersionMeta(ctx context.Context, meta StoreVersionMeta) error {
 	_, err := d.conn.ExecContext(ctx,

@@ -8,9 +8,9 @@ const storageKey = productName + '.catalogSection'
 // Blocked browser storage loses persistence while keeping the active tab in memory.
 export function readCatalogSection(): CatalogSection {
   try {
-    return browserStorage.getItem(storageKey) === 'store' ? 'store' : 'appstore'
+    return browserStorage.getItem(storageKey) === 'appstore' ? 'appstore' : 'store'
   } catch {
-    return 'appstore'
+    return 'store'
   }
 }
 

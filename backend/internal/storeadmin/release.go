@@ -14,12 +14,13 @@ import (
 
 	"appleseum/backend/internal/db"
 	"appleseum/backend/internal/fault"
+	"appleseum/backend/internal/fsutil"
 	"appleseum/backend/internal/rawlog"
 	"appleseum/backend/internal/storeindex"
 	"appleseum/backend/internal/wire"
 )
 
-// Sync refreshes index.yaml, icons, and draft/latest state from GitHub Releases.
+// Sync refreshes index.v2.yaml, icons, and draft/latest state from GitHub Releases.
 func (s *Service) Sync(ctx context.Context, owner, repo string) (wire.StoreOverview, error) {
 	end := rawlog.Begin("store-admin sync")
 	defer end()
@@ -53,7 +54,7 @@ func (s *Service) Sync(ctx context.Context, owner, repo string) (wire.StoreOverv
 	return s.overviewLocked(ctx, storeDb, owner, repo)
 }
 
-// PushDraft uploads staged local IPAs and syncs pending removals, groups, icons, index.zip, SHA256SUMS, and Release Notes to GitHub Draft Release.
+// PushDraft uploads staged local IPAs and syncs pending removals, icons, index.v2.zip, legacy index.zip, SHA256SUMS, and Release Notes to GitHub Draft Release.
 func (s *Service) PushDraft(ctx context.Context, owner, repo string) (wire.StoreOverview, error) {
 	return s.PushDraftWithProgress(ctx, owner, repo, nil)
 }
@@ -156,15 +157,28 @@ func (s *Service) runPushDraftLocked(ctx context.Context, lk *repoMutex, owner, 
 		return wire.StoreOverview{}, err
 	}
 	diff := storeindex.ComputeDiff(latestIdx, idx)
+	if draftRel == nil && len(pending.UploadAssets) == 0 && len(pending.DeleteAssets) == 0 && diff.IsEmpty() && pending.IconsChanged {
+		if latestIdx != nil && slices.Equal(storeindex.ReferencedIcons(*latestIdx), storeindex.ReferencedIcons(idx)) {
+			pending.IconsChanged = false
+		} else if latestIdx == nil && len(storeindex.ReferencedIcons(idx)) == 0 {
+			pending.IconsChanged = false
+		}
+	}
 
 	if draftRel == nil && len(pending.UploadAssets) == 0 && len(pending.DeleteAssets) == 0 &&
 		diff.IsEmpty() && !pending.IconsChanged {
-		yamlBytes, err := storeindex.EncodeYaml(idx)
-		if err != nil {
-			return wire.StoreOverview{}, err
+		cleanYaml := latestYaml
+		if len(cleanYaml) == 0 && remoteLatestTag != "" {
+			cleanIdx := idx.Clone()
+			cleanIdx.ReleaseId = remoteLatestTag
+			encoded, err := storeindex.EncodeYaml(cleanIdx)
+			if err != nil {
+				return wire.StoreOverview{}, err
+			}
+			cleanYaml = encoded
 		}
 		lk.rw.Lock()
-		err = storeDb.SaveSyncState(ctx, 0, "", "", remoteLatestTag, remoteLatestUrl, yamlBytes, latestYaml, s.now().UTC().Format(time.RFC3339))
+		err = storeDb.SaveSyncState(ctx, 0, "", "", remoteLatestTag, remoteLatestUrl, cleanYaml, latestYaml, s.now().UTC().Format(time.RFC3339))
 		lk.rw.Unlock()
 		if err != nil {
 			return wire.StoreOverview{}, err
@@ -182,12 +196,12 @@ func (s *Service) runPushDraftLocked(ctx context.Context, lk *repoMutex, owner, 
 	if idx.ReleaseId != "" && idx.ReleaseId != remoteLatestTag {
 		oldLocalTag = idx.ReleaseId
 	}
-	storeindex.RetagDraft(&idx, oldLocalTag, nextTag)
-	if st.DraftTag != "" && st.DraftTag != oldLocalTag && st.DraftTag != nextTag {
-		storeindex.RetagDraft(&idx, st.DraftTag, nextTag)
-	}
 
 	if draftRel == nil {
+		storeindex.RetagDraft(&idx, oldLocalTag, nextTag)
+		if st.DraftTag != "" && st.DraftTag != oldLocalTag && st.DraftTag != nextTag {
+			storeindex.RetagDraft(&idx, st.DraftTag, nextTag)
+		}
 		created, err := s.gh.createDraftRelease(ctx, token, owner, repo, nextTag, nextTag, storeindex.FormatReleaseNotes(idx, latestIdx, diff))
 		if err != nil {
 			rawlog.Log("store-admin push draft stage=create-draft error=%s", faultOrError(err))
@@ -202,6 +216,17 @@ func (s *Service) runPushDraftLocked(ctx context.Context, lk *repoMutex, owner, 
 		lk.rw.Unlock()
 		if ptrErr != nil {
 			return wire.StoreOverview{}, ptrErr
+		}
+	} else {
+		// Keep version File.Path entries aligned with draftRel.TagName until commitDraftLocked retags the GitHub draft release.
+		storeindex.RetagDraft(&idx, oldLocalTag, draftRel.TagName)
+		if oldLocalTag != "" && oldLocalTag != draftRel.TagName {
+			lk.rw.Lock()
+			saveErr := saveLocalWorkingState(ctx, storeDb, idx, pending)
+			lk.rw.Unlock()
+			if saveErr != nil {
+				return wire.StoreOverview{}, saveErr
+			}
 		}
 	}
 
@@ -250,6 +275,7 @@ func (s *Service) runPushDraftLocked(ctx context.Context, lk *repoMutex, owner, 
 	}
 
 	emit(wire.StoreAddEvent{Stage: wire.StoreAddUpdating})
+	deletedCount := len(pending.DeleteAssets)
 	for _, assetName := range slices.Clone(pending.DeleteAssets) {
 		if err := s.deleteAssetByName(ctx, token, owner, repo, draftRel, assetName); err != nil {
 			rawlog.Log("store-admin push draft stage=delete-asset error=%s", faultOrError(err))
@@ -264,12 +290,13 @@ func (s *Service) runPushDraftLocked(ctx context.Context, lk *repoMutex, owner, 
 		}
 	}
 
+	storeindex.RetagDraft(&idx, draftRel.TagName, nextTag)
 	if err := s.commitDraftLocked(ctx, lk, storeDb, token, owner, repo, draftRel, remoteLatestTag, remoteLatestUrl, nextTag, &idx, latestIdx, latestYaml, pending.IconsChanged); err != nil {
 		rawlog.Log("store-admin push draft stage=commit error=%s", faultOrError(err))
 		return wire.StoreOverview{}, err
 	}
 	clearStagedIpas(storeDb.IpaDir())
-	rawlog.Log("store-admin push draft release_id=%q uploaded=%d deleted=%d error=none", nextTag, totalFiles, len(pending.DeleteAssets))
+	rawlog.Log("store-admin push draft release_id=%q uploaded=%d deleted=%d error=none", nextTag, totalFiles, deletedCount)
 	lk.rw.RLock()
 	ov, ovErr := s.overviewLocked(ctx, storeDb, owner, repo)
 	lk.rw.RUnlock()
@@ -277,7 +304,7 @@ func (s *Service) runPushDraftLocked(ctx context.Context, lk *repoMutex, owner, 
 	return ov, ovErr
 }
 
-// Publish updates the draft release tag/index to today's YYYY-MM-DD-NNN and publishes it as latest.
+// Publish updates the draft release tag/indexes to today's YYYY-MM-DD-NNN and publishes it as latest.
 func (s *Service) Publish(ctx context.Context, owner, repo string) (wire.StorePublishResult, error) {
 	end := rawlog.Begin("store-admin publish")
 	defer end()
@@ -353,9 +380,14 @@ func (s *Service) Publish(ctx context.Context, owner, repo string) (wire.StorePu
 	notes := storeindex.FormatReleaseNotes(idx, latestIdx, diff)
 	retagged := false
 	needMetaRefresh := draftRel.TagName != nextTag ||
+		idx.ReleaseId != nextTag ||
 		findAsset(draftRel.Assets, storeindex.IndexArchiveFilename) == nil ||
+		findAsset(draftRel.Assets, storeindex.LegacyIndexArchiveFilename) == nil ||
 		findAsset(draftRel.Assets, storeindex.ChecksumsFilename) == nil
 	if needMetaRefresh {
+		if idx.ReleaseId != nextTag {
+			storeindex.RetagDraft(&idx, idx.ReleaseId, nextTag)
+		}
 		if draftRel.TagName != nextTag {
 			retagged = true
 			storeindex.RetagDraft(&idx, draftRel.TagName, nextTag)
@@ -368,6 +400,8 @@ func (s *Service) Publish(ctx context.Context, owner, repo string) (wire.StorePu
 			}
 			retaggedDraft.Assets = draftRel.Assets
 			draftRel = &retaggedDraft
+		} else {
+			notes = storeindex.FormatReleaseNotes(idx, latestIdx, diff)
 		}
 		if err := s.commitDraftMetaOnly(ctx, token, owner, repo, draftRel, nextTag, &idx); err != nil {
 			rawlog.Log("store-admin publish release_id=%q retagged=%t error=%s", nextTag, retagged, faultOrError(err))
@@ -394,7 +428,7 @@ func (s *Service) Publish(ctx context.Context, owner, repo string) (wire.StorePu
 		rawlog.Log("store-admin publish release_id=%q retagged=%t error=%s", nextTag, retagged, faultOrError(err))
 		return wire.StorePublishResult{}, err
 	}
-	rawlog.Log("store-admin publish release_id=%q retagged=%t apps=%d error=none", nextTag, retagged, len(idx.Apps))
+	rawlog.Log("store-admin publish release_id=%q retagged=%t bundles=%d error=none", nextTag, retagged, len(idx.Bundles))
 	return wire.StorePublishResult{
 		ReleaseId: nextTag,
 		Url:       published.HtmlUrl,
@@ -424,40 +458,33 @@ func (s *Service) syncWithReleases(ctx context.Context, lk *repoMutex, storeDb *
 	var latestIdx *storeindex.Index
 	var latestYaml []byte
 	if latestRel != nil {
-		if idxAsset := findAsset(latestRel.Assets, storeindex.IndexArchiveFilename); idxAsset != nil {
-			zipRaw, err := s.gh.downloadAsset(ctx, token, *idxAsset)
-			if err != nil {
-				return nil, err
-			}
-			parsed, err := storeindex.ReadIndexZip(zipRaw)
+		if idxAsset := findReleaseIndexAsset(latestRel.Assets); idxAsset != nil {
+			parsed, yamlBytes, err := s.downloadReleaseIndex(ctx, token, *idxAsset)
 			if err != nil {
 				return nil, err
 			}
 			latestIdx = &parsed
-			latestYaml, err = storeindex.EncodeYaml(parsed)
-			if err != nil {
-				return nil, err
-			}
+			latestYaml = yamlBytes
 		}
 	}
 
 	var activeRel *githubRelease
 	var activeIdx storeindex.Index
+	var activeYaml []byte
 	switch {
-	case draftRel != nil && findAsset(draftRel.Assets, storeindex.IndexArchiveFilename) != nil:
+	case draftRel != nil && findReleaseIndexAsset(draftRel.Assets) != nil:
 		activeRel = draftRel
-		idxAsset := findAsset(draftRel.Assets, storeindex.IndexArchiveFilename)
-		zipRaw, err := s.gh.downloadAsset(ctx, token, *idxAsset)
+		idxAsset := findReleaseIndexAsset(draftRel.Assets)
+		parsed, draftYaml, err := s.downloadReleaseIndex(ctx, token, *idxAsset)
 		if err != nil {
 			return nil, err
 		}
-		activeIdx, err = storeindex.ReadIndexZip(zipRaw)
-		if err != nil {
-			return nil, err
-		}
+		activeIdx = parsed
+		activeYaml = draftYaml
 	case latestIdx != nil:
 		activeRel = latestRel
 		activeIdx = *latestIdx
+		activeYaml = latestYaml
 	default:
 		nextTag := storeindex.NextReleaseId(s.now(), publishedTags)
 		activeIdx = newEmptyIndex(owner, repo, nextTag)
@@ -477,9 +504,13 @@ func (s *Service) syncWithReleases(ctx context.Context, lk *repoMutex, storeDb *
 		}
 	}
 
-	yamlBytes, err := storeindex.EncodeYaml(activeIdx)
-	if err != nil {
-		return nil, err
+	yamlBytes := activeYaml
+	if len(yamlBytes) == 0 {
+		encoded, err := storeindex.EncodeYaml(activeIdx)
+		if err != nil {
+			return nil, err
+		}
+		yamlBytes = encoded
 	}
 	var draftId int64
 	var draftTag, draftUrl, latestTag, latestUrl string
@@ -497,32 +528,50 @@ func (s *Service) syncWithReleases(ctx context.Context, lk *repoMutex, storeDb *
 	defer lk.rw.Unlock()
 	cachedIcons := 0
 	for name, pngBytes := range iconsMap {
-		if err := writeFileAtomic(filepath.Join(storeDb.IconsDir(), name), pngBytes); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(storeDb.IconsDir(), name), pngBytes); err != nil {
 			return nil, err
 		}
 		cachedIcons++
 	}
-	for _, app := range activeIdx.Apps {
-		for _, ver := range app.Versions {
-			if err := storeDb.UpsertVersionMeta(ctx, db.StoreVersionMeta{
-				BundleId:   app.BundleId,
+	metaItems := make([]db.StoreVersionMeta, 0)
+	for _, b := range activeIdx.Bundles {
+		for _, ver := range b.Versions {
+			metaItems = append(metaItems, db.StoreVersionMeta{
+				BundleId:   b.Id,
 				CdHash:     ver.CdHash,
-				AppId:      app.AppId,
-				Name:       app.Name,
-				ArtistName: app.ArtistName,
-				ArtistId:   app.ArtistId,
-				Icon:       app.Icon,
-			}); err != nil {
-				return nil, err
-			}
+				AppId:      b.AppStoreId,
+				Name:       b.Name,
+				ArtistName: b.DeveloperName,
+				ArtistId:   b.DeveloperId,
+				Icon:       b.Icon,
+			})
 		}
 	}
-	rawlog.Log("store-admin sync state apps=%d tags=%d icons_cached=%d has_draft=%t draft=%q latest=%q",
-		len(activeIdx.Apps), len(activeIdx.Tags), cachedIcons, draftRel != nil, draftTag, latestTag)
+	if err := storeDb.BackfillVersionMeta(ctx, metaItems); err != nil {
+		return nil, err
+	}
+	rawlog.Log("store-admin sync state bundles=%d products=%d categories=%d tags=%d icons_cached=%d has_draft=%t draft=%q latest=%q",
+		len(activeIdx.Bundles), len(activeIdx.Products), len(activeIdx.Categories), len(activeIdx.Tags), cachedIcons, draftRel != nil, draftTag, latestTag)
 	if err := storeDb.SaveSyncState(ctx, draftId, draftTag, draftUrl, latestTag, latestUrl, yamlBytes, latestYaml, s.now().UTC().Format(time.RFC3339)); err != nil {
 		return nil, err
 	}
 	return releases, nil
+}
+
+func (s *Service) downloadReleaseIndex(ctx context.Context, token string, asset githubAsset) (storeindex.Index, []byte, error) {
+	zipRaw, err := s.gh.downloadAsset(ctx, token, asset)
+	if err != nil {
+		return storeindex.Index{}, nil, err
+	}
+	parsed, err := storeindex.ReadIndexZip(zipRaw)
+	if err != nil {
+		return storeindex.Index{}, nil, err
+	}
+	yamlBytes, err := storeindex.EncodeYaml(parsed)
+	if err != nil {
+		return storeindex.Index{}, nil, err
+	}
+	return parsed, yamlBytes, nil
 }
 
 func (s *Service) ensureLatestIndex(ctx context.Context, lk *repoMutex, storeDb *db.StoreAdminDb, token string, st db.StoreAdminState, latestRel *githubRelease) (*storeindex.Index, []byte, error) {
@@ -536,19 +585,11 @@ func (s *Service) ensureLatestIndex(ctx context.Context, lk *repoMutex, storeDb 
 	if latestRel == nil {
 		return nil, nil, nil
 	}
-	idxAsset := findAsset(latestRel.Assets, storeindex.IndexArchiveFilename)
+	idxAsset := findReleaseIndexAsset(latestRel.Assets)
 	if idxAsset == nil {
 		return nil, nil, nil
 	}
-	zipRaw, err := s.gh.downloadAsset(ctx, token, *idxAsset)
-	if err != nil {
-		return nil, nil, err
-	}
-	parsed, err := storeindex.ReadIndexZip(zipRaw)
-	if err != nil {
-		return nil, nil, err
-	}
-	latestYaml, err := storeindex.EncodeYaml(parsed)
+	parsed, latestYaml, err := s.downloadReleaseIndex(ctx, token, *idxAsset)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -567,17 +608,20 @@ func (s *Service) commitDraftLocked(ctx context.Context, lk *repoMutex, storeDb 
 
 	referenced := storeindex.ReferencedIcons(*idx)
 	iconsAsset := findAsset(draftRel.Assets, storeindex.IconsArchiveFilename)
-	needIconsUpload := len(referenced) > 0 && (iconsMayHaveChanged || iconsAsset == nil || idx.Icons == nil)
+	needIconsUpload := len(referenced) > 0 && (iconsMayHaveChanged || iconsAsset == nil || idx.IconsSha256 == "")
 	iconsUploaded := false
+	var iconsSize uint64
 
 	if len(referenced) == 0 {
-		idx.Icons = nil
+		idx.IconsSha256 = ""
 		if iconsAsset != nil {
 			if err := s.gh.deleteAsset(ctx, token, owner, repo, iconsAsset.Id); err != nil {
 				rawlog.Log("store-admin commit draft release_id=%q error=%s", releaseId, faultOrError(err))
 				return err
 			}
-			removeAssetFromSlice(draftRel, storeindex.IconsArchiveFilename)
+			draftRel.Assets = slices.DeleteFunc(draftRel.Assets, func(a githubAsset) bool {
+				return a.Name == storeindex.IconsArchiveFilename
+			})
 		}
 	} else if needIconsUpload {
 		lk.rw.RLock()
@@ -592,31 +636,21 @@ func (s *Service) commitDraftLocked(ctx context.Context, lk *repoMutex, storeDb 
 			rawlog.Log("store-admin commit draft release_id=%q error=%s", releaseId, faultOrError(err))
 			return err
 		}
-		af.Path = releaseId + "/" + storeindex.IconsArchiveFilename
-		if idx.Icons == nil || idx.Icons.Sha256 != af.Sha256 || iconsAsset == nil {
+		if idx.IconsSha256 != af.Sha256 || iconsAsset == nil {
 			if err := s.replaceDraftAssetBytes(ctx, token, owner, repo, draftRel, storeindex.IconsArchiveFilename, "application/zip", iconsZip); err != nil {
 				rawlog.Log("store-admin commit draft release_id=%q error=%s", releaseId, faultOrError(err))
 				return err
 			}
 			iconsUploaded = true
 		}
-		idx.Icons = &af
-	} else if idx.Icons != nil {
-		idx.Icons.Path = releaseId + "/" + storeindex.IconsArchiveFilename
+		idx.IconsSha256 = af.Sha256
+		iconsSize = af.Size
+	} else if iconsAsset != nil && iconsAsset.Size > 0 {
+		iconsSize = uint64(iconsAsset.Size)
 	}
 
-	indexZip, yamlBytes, err := storeindex.BuildIndexZip(*idx)
+	yamlBytes, err := s.uploadDraftIndexes(ctx, token, owner, repo, draftRel, releaseId, idx, iconsSize)
 	if err != nil {
-		rawlog.Log("store-admin commit draft release_id=%q error=%s", releaseId, faultOrError(err))
-		return err
-	}
-	if err := s.replaceDraftAssetBytes(ctx, token, owner, repo, draftRel, storeindex.IndexArchiveFilename, "application/zip", indexZip); err != nil {
-		rawlog.Log("store-admin commit draft release_id=%q error=%s", releaseId, faultOrError(err))
-		return err
-	}
-
-	sumsBytes := storeindex.FormatChecksums(collectDraftChecksums(*idx, releaseId, indexZip))
-	if err := s.replaceDraftAssetBytes(ctx, token, owner, repo, draftRel, storeindex.ChecksumsFilename, "text/plain; charset=utf-8", sumsBytes); err != nil {
 		rawlog.Log("store-admin commit draft release_id=%q error=%s", releaseId, faultOrError(err))
 		return err
 	}
@@ -631,20 +665,41 @@ func (s *Service) commitDraftLocked(ctx context.Context, lk *repoMutex, storeDb 
 	lk.rw.Lock()
 	err = storeDb.SaveSyncState(ctx, updated.Id, updated.TagName, updated.HtmlUrl, latestTag, latestUrl, yamlBytes, latestYaml, s.now().UTC().Format(time.RFC3339))
 	lk.rw.Unlock()
-	rawlog.Log("store-admin commit draft release_id=%q icons_uploaded=%t apps=%d error=%s", releaseId, iconsUploaded, len(idx.Apps), faultOrError(err))
+	rawlog.Log("store-admin commit draft release_id=%q icons_uploaded=%t bundles=%d error=%s", releaseId, iconsUploaded, len(idx.Bundles), faultOrError(err))
 	return err
 }
 
 func (s *Service) commitDraftMetaOnly(ctx context.Context, token, owner, repo string, draftRel *githubRelease, releaseId string, idx *storeindex.Index) error {
-	indexZip, _, err := storeindex.BuildIndexZip(*idx)
+	var iconsSize uint64
+	if iconsAsset := findAsset(draftRel.Assets, storeindex.IconsArchiveFilename); iconsAsset != nil && iconsAsset.Size > 0 {
+		iconsSize = uint64(iconsAsset.Size)
+	}
+	_, err := s.uploadDraftIndexes(ctx, token, owner, repo, draftRel, releaseId, idx, iconsSize)
+	return err
+}
+
+func (s *Service) uploadDraftIndexes(ctx context.Context, token, owner, repo string, draftRel *githubRelease, releaseId string, idx *storeindex.Index, iconsSize uint64) ([]byte, error) {
+	indexZip, yamlBytes, err := storeindex.BuildIndexZip(*idx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.replaceDraftAssetBytes(ctx, token, owner, repo, draftRel, storeindex.IndexArchiveFilename, "application/zip", indexZip); err != nil {
-		return err
+		return nil, err
 	}
-	sumsBytes := storeindex.FormatChecksums(collectDraftChecksums(*idx, releaseId, indexZip))
-	return s.replaceDraftAssetBytes(ctx, token, owner, repo, draftRel, storeindex.ChecksumsFilename, "text/plain; charset=utf-8", sumsBytes)
+
+	legacyZip, _, err := storeindex.BuildLegacyIndexZip(*idx, iconsSize)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.replaceDraftAssetBytes(ctx, token, owner, repo, draftRel, storeindex.LegacyIndexArchiveFilename, "application/zip", legacyZip); err != nil {
+		return nil, err
+	}
+
+	sumsBytes := storeindex.FormatChecksums(collectDraftChecksums(*idx, releaseId, indexZip, legacyZip))
+	if err := s.replaceDraftAssetBytes(ctx, token, owner, repo, draftRel, storeindex.ChecksumsFilename, "text/plain; charset=utf-8", sumsBytes); err != nil {
+		return nil, err
+	}
+	return yamlBytes, nil
 }
 
 func (s *Service) replaceDraftAssetWithProgress(ctx context.Context, token, owner, repo string, draftRel *githubRelease, name, contentType, filePath string, onProgress func(sent, total int64)) error {
@@ -711,7 +766,7 @@ func newEmptyIndex(owner, repo, releaseId string) storeindex.Index {
 		Version:   storeindex.FormatVersion,
 		Store:     meta,
 		ReleaseId: releaseId,
-		Apps:      []storeindex.App{},
+		Bundles:   []storeindex.Bundle{},
 	}
 }
 
@@ -740,6 +795,10 @@ func classifyReleases(releases []githubRelease) (draft *githubRelease, latest *g
 	return draft, latest, publishedTags
 }
 
+func findReleaseIndexAsset(assets []githubAsset) *githubAsset {
+	return findAsset(assets, storeindex.IndexArchiveFilename)
+}
+
 func findAsset(assets []githubAsset, name string) *githubAsset {
 	for i := range assets {
 		if assets[i].Name == name {
@@ -747,16 +806,6 @@ func findAsset(assets []githubAsset, name string) *githubAsset {
 		}
 	}
 	return nil
-}
-
-func removeAssetFromSlice(rel *githubRelease, name string) {
-	kept := rel.Assets[:0]
-	for _, a := range rel.Assets {
-		if a.Name != name {
-			kept = append(kept, a)
-		}
-	}
-	rel.Assets = kept
 }
 
 func loadIconsMap(iconsDir string, names []string) (map[string][]byte, error) {
@@ -771,16 +820,17 @@ func loadIconsMap(iconsDir string, names []string) (map[string][]byte, error) {
 	return out, nil
 }
 
-func collectDraftChecksums(idx storeindex.Index, releaseId string, indexZip []byte) map[string]string {
+func collectDraftChecksums(idx storeindex.Index, releaseId string, indexZip, legacyZip []byte) map[string]string {
 	sums := map[string]string{
-		storeindex.IndexArchiveFilename: sha256Hex(indexZip),
+		storeindex.IndexArchiveFilename:       sha256Hex(indexZip),
+		storeindex.LegacyIndexArchiveFilename: sha256Hex(legacyZip),
 	}
-	if idx.Icons != nil {
-		sums[storeindex.IconsArchiveFilename] = idx.Icons.Sha256
+	if idx.IconsSha256 != "" {
+		sums[storeindex.IconsArchiveFilename] = idx.IconsSha256
 	}
 	prefix := releaseId + "/"
-	for _, app := range idx.Apps {
-		for _, ver := range app.Versions {
+	for _, b := range idx.Bundles {
+		for _, ver := range b.Versions {
 			if name, ok := strings.CutPrefix(ver.File.Path, prefix); ok {
 				sums[name] = ver.File.Sha256
 			}

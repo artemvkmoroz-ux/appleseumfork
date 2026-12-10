@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/hyperion-cs/appleseum/applekit"
@@ -59,6 +60,7 @@ type Config struct {
 	StoreAdminInspect    storeadmin.InspectIpaFunc
 	StoreSources         []storeclient.StoreConfig
 	StoreHttpClient      *http.Client
+	StoreSyncInterval    time.Duration
 }
 
 // Validate rejects combinations of modes that cannot work together.
@@ -140,15 +142,6 @@ func New(cfg Config) (app *App, err error) {
 	if err != nil {
 		return nil, err
 	}
-	a.store, err = storeclient.New(ctx, storeclient.Config{
-		DataDir:    cfg.DataDir,
-		Stores:     cfg.StoreSources,
-		HttpClient: cfg.StoreHttpClient,
-		Report:     a.debug.SystemError,
-	}, a.db, lib)
-	if err != nil {
-		return nil, err
-	}
 	if cfg.StoreAdmin {
 		if a.storeAdmin, err = storeadmin.New(storeadmin.Config{
 			DataDir:    cfg.DataDir,
@@ -161,6 +154,38 @@ func New(cfg Config) (app *App, err error) {
 		}); err != nil {
 			return nil, err
 		}
+	}
+	storeSources := cfg.StoreSources
+	if a.storeAdmin != nil {
+		if len(storeSources) == 0 {
+			storeSources = []storeclient.StoreConfig{storeclient.DefSourceConfig()}
+		} else {
+			storeSources = append([]storeclient.StoreConfig(nil), storeSources...)
+		}
+		storeSources = append(storeSources, storeclient.StoreConfig{
+			Id:            "local/draft",
+			Name:          "Admin: draft",
+			Draft:         true,
+			LocalSnapshot: func(ctx context.Context) (storeclient.LocalSnapshot, error) {
+				idx, iconsDir, syncedAt, rev, err := a.storeAdmin.DefSnapshot(ctx)
+				return storeclient.LocalSnapshot{
+					Index:    idx,
+					IconsDir: iconsDir,
+					SyncedAt: syncedAt,
+					Revision: rev,
+				}, err
+			},
+		})
+	}
+	a.store, err = storeclient.New(ctx, storeclient.Config{
+		DataDir:      cfg.DataDir,
+		Stores:       storeSources,
+		HttpClient:   cfg.StoreHttpClient,
+		SyncInterval: cfg.StoreSyncInterval,
+		Report:       a.debug.SystemError,
+	}, a.db, lib)
+	if err != nil {
+		return nil, err
 	}
 	a.api = api.New(api.Config{
 		Public: cfg.Public, Admin: cfg.Admin, StoreAdmin: cfg.StoreAdmin, StoreAdminService: a.storeAdmin, StoreClient: a.store, Web: cfg.Web, Lookup: cfg.ManifestLookup, Report: a.debug.SystemError,

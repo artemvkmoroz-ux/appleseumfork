@@ -22,11 +22,12 @@ const (
 const (
 	maxStoreTokenInputBytes = 4_096
 	maxStoreRepoPartBytes   = 100
-	maxTagAliasesCount      = 64
-	maxTagAppsCount         = 512
+	maxAliasesCount         = 64
+	maxMembershipCount      = 512
 	maxTagWeight            = 1_000_000
-	maxAppTagsCount         = 32
-	maxAppAliasesCount      = 64
+	maxItemCategoriesCount  = 32
+	maxItemTagsCount        = 32
+	maxLocalizedEntries     = 16
 )
 
 // StoreTokenSource identifies where the active GitHub token for a store comes from.
@@ -158,83 +159,181 @@ type StoreCheckResult struct {
 	NeedsRepack   bool                     `json:"needsRepack"`
 }
 
+// StoreIconUploadResult returns the normalized <16-hex>.png filename stored for a store repository.
+type StoreIconUploadResult struct {
+	Icon string `json:"icon"`
+}
+
 // StoreAddOptions configures adding a candidate IPA to the store draft release.
 type StoreAddOptions struct {
+	ProductId        string   `json:"productId,omitempty"`
+	CategoryIds      []string `json:"categoryIds,omitempty"`
 	TagIds           []string `json:"tagIds,omitempty"`
+	Country          string   `json:"country,omitempty"`
 	AllowSameVersion bool     `json:"allowSameVersion,omitempty"`
 }
 
-// Validate checks optional attached tag identifiers.
+// Validate checks optional product, category, tag, and country fields.
 func (o StoreAddOptions) Validate() error {
-	if len(o.TagIds) > maxAppTagsCount {
+	if (o.ProductId != "" && !storeindex.ValidProductId(o.ProductId)) ||
+		!validIdList(o.CategoryIds, maxItemCategoriesCount, storeindex.ValidCategoryId) ||
+		!validIdList(o.TagIds, maxItemTagsCount, storeindex.ValidTagId) {
 		return fault.InvalidRequest
 	}
-	for _, tid := range o.TagIds {
-		if !storeindex.ValidTagId(tid) {
-			return fault.InvalidRequest
-		}
+	if country := storeindex.NormalizeCountryCode(o.Country); country != "" && !storeindex.ValidCountryCode(country) {
+		return fault.InvalidRequest
 	}
 	return nil
 }
 
-// StoreTagSaveRequest creates or updates a public tag and its attached apps.
-type StoreTagSaveRequest struct {
-	Id      string              `json:"id,omitempty"`
-	Name    string              `json:"name"`
-	Color   storeindex.TagColor `json:"color"`
-	Weight  int                 `json:"weight"`
-	Aliases []string            `json:"aliases"`
-	Apps    []string            `json:"apps"`
+// StoreCategorySaveRequest creates or updates a catalog category keyed by slug id.
+type StoreCategorySaveRequest struct {
+	PrevId   string                   `json:"prevId,omitempty"`
+	Id       string                   `json:"id"`
+	Name     storeindex.LocalizedText `json:"name"`
+	Aliases  []string                 `json:"aliases"`
+	Products []string                 `json:"products,omitempty"`
+	Bundles  []string                 `json:"bundles,omitempty"`
 }
 
-// Validate checks tag identifier/name, palette color, weight bounds, bundle identifiers, and alias bounds.
-func (r StoreTagSaveRequest) Validate() error {
+// Validate checks slug identifiers, required localized display name, membership references, and alias bounds.
+func (r StoreCategorySaveRequest) Validate() error {
+	id := strings.ToLower(strings.TrimSpace(r.Id))
+	prevId := strings.ToLower(strings.TrimSpace(r.PrevId))
+	if (prevId != "" && !storeindex.ValidCategoryId(prevId)) ||
+		!storeindex.ValidCategoryId(id) ||
+		len(r.Aliases) > maxAliasesCount ||
+		!validIdList(r.Products, maxMembershipCount, storeindex.ValidProductId) ||
+		!validIdList(r.Bundles, maxMembershipCount, validBundleId) {
+		return fault.InvalidRequest
+	}
+	if err := validLocalizedText(r.Name, maxNameLength); err != nil {
+		return err
+	}
+	return validStringList(r.Aliases, maxNameLength)
+}
+
+// StoreProductSaveRequest creates or updates a store product and its attached bundles.
+type StoreProductSaveRequest struct {
+	Id         string   `json:"id,omitempty"`
+	Name       string   `json:"name"`
+	Aliases    []string `json:"aliases"`
+	Icon       string   `json:"icon"`
+	Country    string   `json:"country"`
+	Categories []string `json:"categories"`
+	Tags       []string `json:"tags"`
+	Bundles    []string `json:"bundles"`
+}
+
+// Validate checks product fields, reference bounds, icon filename, and country code.
+func (r StoreProductSaveRequest) Validate() error {
 	name := strings.TrimSpace(r.Name)
-	if (r.Id != "" && !storeindex.ValidTagId(r.Id)) ||
+	country := storeindex.NormalizeCountryCode(r.Country)
+	if (r.Id != "" && !storeindex.ValidProductId(r.Id)) ||
 		name == "" || !Text(name, maxNameLength) ||
+		(r.Icon != "" && !storeindex.ValidIconName(r.Icon)) ||
+		(country != "" && !storeindex.ValidCountryCode(country)) ||
+		len(r.Aliases) > maxAliasesCount ||
+		!validIdList(r.Categories, maxItemCategoriesCount, storeindex.ValidCategoryId) ||
+		!validIdList(r.Tags, maxItemTagsCount, storeindex.ValidTagId) ||
+		!validIdList(r.Bundles, maxMembershipCount, validBundleId) {
+		return fault.InvalidRequest
+	}
+	return validStringList(r.Aliases, maxNameLength)
+}
+
+// StoreTagSaveRequest creates or updates a public tag and its attached products and bundles.
+type StoreTagSaveRequest struct {
+	Id       string                   `json:"id,omitempty"`
+	Name     storeindex.LocalizedText `json:"name"`
+	Aliases  []string                 `json:"aliases"`
+	Color    storeindex.TagColor      `json:"color"`
+	Weight   int                      `json:"weight"`
+	Products []string                 `json:"products"`
+	Bundles  []string                 `json:"bundles"`
+}
+
+// Validate checks tag identifier/name, palette color, weight bounds, product/bundle references, and aliases.
+func (r StoreTagSaveRequest) Validate() error {
+	if (r.Id != "" && !storeindex.ValidTagId(r.Id)) ||
 		!storeindex.ValidTagColor(r.Color) ||
 		r.Weight < -maxTagWeight || r.Weight > maxTagWeight ||
-		len(r.Apps) > maxTagAppsCount || len(r.Aliases) > maxTagAliasesCount {
+		len(r.Aliases) > maxAliasesCount ||
+		!validIdList(r.Products, maxMembershipCount, storeindex.ValidProductId) ||
+		!validIdList(r.Bundles, maxMembershipCount, validBundleId) {
 		return fault.InvalidRequest
 	}
-	for _, bid := range r.Apps {
-		if !validBundleId(bid) {
-			return fault.InvalidRequest
-		}
+	if err := validLocalizedText(r.Name, maxNameLength); err != nil {
+		return err
 	}
-	for _, alias := range r.Aliases {
-		if !Text(alias, maxNameLength) {
-			return fault.InvalidRequest
-		}
-	}
-	return nil
+	return validStringList(r.Aliases, maxNameLength)
 }
 
-// StoreAppUpdateRequest updates manual display name (when non-empty), public tag references, and private search aliases for one app.
-type StoreAppUpdateRequest struct {
-	Name    string   `json:"name,omitempty"`
-	Tags    []string `json:"tags"`
-	Aliases []string `json:"aliases"`
+// StoreBundleUpdateRequest updates manual product link, display name, country, categories, tags, and aliases for one bundle.
+type StoreBundleUpdateRequest struct {
+	ProductId  string   `json:"productId"`
+	Name       string   `json:"name,omitempty"`
+	Country    string   `json:"country"`
+	Categories []string `json:"categories"`
+	Tags       []string `json:"tags"`
+	Aliases    []string `json:"aliases"`
 }
 
-// Validate checks app display name (if provided), public tag identifiers, and private alias bounds.
-func (r StoreAppUpdateRequest) Validate() error {
+// Validate checks bundle edit payload fields.
+func (r StoreBundleUpdateRequest) Validate() error {
+	if r.ProductId != "" && !storeindex.ValidProductId(r.ProductId) {
+		return fault.InvalidRequest
+	}
 	if r.Name != "" {
 		trimmed := strings.TrimSpace(r.Name)
 		if trimmed == "" || !Text(trimmed, maxNameLength) {
 			return fault.InvalidRequest
 		}
 	}
-	if len(r.Tags) > maxAppTagsCount || len(r.Aliases) > maxAppAliasesCount {
+	if country := storeindex.NormalizeCountryCode(r.Country); country != "" && !storeindex.ValidCountryCode(country) {
 		return fault.InvalidRequest
 	}
-	for _, tid := range r.Tags {
-		if !storeindex.ValidTagId(tid) {
+	if len(r.Aliases) > maxAliasesCount ||
+		!validIdList(r.Categories, maxItemCategoriesCount, storeindex.ValidCategoryId) ||
+		!validIdList(r.Tags, maxItemTagsCount, storeindex.ValidTagId) {
+		return fault.InvalidRequest
+	}
+	return validStringList(r.Aliases, maxNameLength)
+}
+
+func validLocalizedText(m storeindex.LocalizedText, maxLen int) error {
+	if len(m) == 0 || len(m) > maxLocalizedEntries {
+		return fault.InvalidRequest
+	}
+	seen := make(map[string]struct{}, len(m))
+	nonEmpty := 0
+	for k, v := range m {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		if !storeindex.ValidLangCode(nk) {
 			return fault.InvalidRequest
 		}
+		if _, dup := seen[nk]; dup {
+			return fault.InvalidRequest
+		}
+		seen[nk] = struct{}{}
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if !Text(trimmed, maxLen) {
+			return fault.InvalidRequest
+		}
+		nonEmpty++
 	}
-	for _, alias := range r.Aliases {
-		if !Text(alias, maxNameLength) {
+	if nonEmpty == 0 {
+		return fault.InvalidRequest
+	}
+	return nil
+}
+
+func validStringList(items []string, maxLen int) error {
+	for _, item := range items {
+		if !Text(item, maxLen) {
 			return fault.InvalidRequest
 		}
 	}

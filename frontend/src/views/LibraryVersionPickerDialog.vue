@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { matchesSearch, prepareSearchQuery } from '../api/searchNorm.ts'
 import type { LibraryVersion, LibraryVersionGroup } from '../api/types.ts'
 import { maxSelectionSize } from '../api/types.ts'
 import AppArtwork from '../components/AppArtwork.vue'
@@ -14,7 +15,7 @@ import TableRow from '../components/TableRow.vue'
 import type { TableColumn } from '../components/table.ts'
 import { useClientPagination } from '../composables/useClientPagination.ts'
 import { usePageSizing } from '../composables/usePageSizing.ts'
-import { formatVersion } from '../i18n/format.ts'
+import { formatVersion, purchaseDate } from '../i18n/format.ts'
 import { errorText, t } from '../i18n/index.ts'
 
 const props = defineProps<{
@@ -122,12 +123,13 @@ const activePreset = computed<ActivePreset>(() => {
 })
 
 const filteredMultiGroups = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  if (!q) return multiGroups.value
-  return multiGroups.value.filter((g) => g.name.toLowerCase().includes(q))
+  const q = prepareSearchQuery(search.value)
+  if (!q.norm) return q.hasInput ? [] : multiGroups.value
+  return multiGroups.value.filter((g) => matchesSearch([g.name], q))
 })
 
 const {
+  pageIndex,
   pagedItems: pagedMultiGroups,
   choosePageSize,
   navigate,
@@ -135,6 +137,10 @@ const {
 } = useClientPagination(() => filteredMultiGroups.value, {
   pageSize: limit,
   choosePageSize: setPageSize,
+})
+
+watch(search, () => {
+  pageIndex.value = 0
 })
 
 const columns = computed<TableColumn[]>(() => [
@@ -147,7 +153,14 @@ function selectionSummary(group: LibraryVersionGroup) {
   if (ids.length === 0) return t.value.noneSelected
   if (ids.length === 1) {
     const found = group.versions.find((v) => v.id === ids[0])
-    if (found) return formatVersion(found.version, found.minimumOs)
+    if (found) {
+      const ver = formatVersion(found.version, found.minimumOs)
+      const head = found.releasedAt ? purchaseDate(found.releasedAt) : ver
+      const extra = [group.productId ? found.name : '', found.releasedAt ? ver : '']
+        .filter(Boolean)
+        .join('; ')
+      return extra ? `${head}, ${extra}` : head
+    }
   }
   return t.value.versionsSelected(ids.length, group.versions.length)
 }
@@ -224,6 +237,9 @@ const showSharedDeleteError = computed(
     <div class="version-picker-dialog">
       <template v-if="isSingleShortcut && multiGroups[0]">
         <ModalAppHeader :name="multiGroups[0].name" :icon="multiGroups[0].icon" />
+        <p v-if="multiGroups[0].productId" class="muted mimicry-note mimicry-note-tight">
+          {{ t.storeProductMimicryNote }}
+        </p>
         <SegmentedControl
           v-if="presetOptions.length"
           class="picker-preset"
@@ -237,6 +253,7 @@ const showSharedDeleteError = computed(
           :versions="multiGroups[0].versions"
           :mode="mode === 'share' ? 'single' : 'multi'"
           :selected="choices[multiGroups[0].id] ?? []"
+          :is-product="Boolean(multiGroups[0].productId)"
           :require-manage="mode === 'delete'"
           :busy="busy"
           @toggle="toggleShortcutVersion(multiGroups[0], $event)"
@@ -354,6 +371,7 @@ const showSharedDeleteError = computed(
       :versions="editingGroup.versions"
       :mode="mode === 'share' ? 'single' : 'multi'"
       :selected="choices[editingGroup.id] ?? []"
+      :is-product="Boolean(editingGroup.productId)"
       :require-manage="mode === 'delete'"
       :busy="busy"
       @select="(id) => setGroupSelection(editingGroup!.id, [id])"
@@ -367,6 +385,9 @@ const showSharedDeleteError = computed(
 .version-picker-dialog {
   display: grid;
   gap: var(--s3);
+}
+.mimicry-note-tight {
+  margin-top: calc(-1 * var(--s1));
 }
 .version-picker-dialog > * {
   min-width: 0;

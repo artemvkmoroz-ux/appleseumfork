@@ -171,6 +171,7 @@ func main() {
 		{reflect.TypeFor[wire.StoreTokenSource](), union(wire.StoreTokenSources)},
 		{reflect.TypeFor[wire.StoreAddStage](), union(wire.StoreAddStages)},
 		{reflect.TypeFor[storeindex.TagColor](), union(storeindex.TagColors)},
+		{reflect.TypeFor[storeindex.LocalizedText](), "Record<string, string>"},
 	}
 	g := &generator{done: map[reflect.Type]bool{}, generic: map[string]bool{}, enums: map[reflect.Type]string{}}
 	for _, enum := range enums {
@@ -199,7 +200,7 @@ func main() {
 	for _, alias := range []struct {
 		name string
 		t    reflect.Type
-	}{{"CatalogPage", reflect.TypeFor[wire.CatalogPage]()}, {"StoreCatalogPage", reflect.TypeFor[wire.StoreCatalogPage]()}, {"LibraryPage", reflect.TypeFor[wire.LibraryPage]()}, {"SharePage", reflect.TypeFor[wire.SharePage]()}, {"DebugPage", reflect.TypeFor[wire.DebugPage]()}} {
+	}{{"CatalogPage", reflect.TypeFor[wire.CatalogPage]()}, {"LibraryPage", reflect.TypeFor[wire.LibraryPage]()}, {"SharePage", reflect.TypeFor[wire.SharePage]()}, {"DebugPage", reflect.TypeFor[wire.DebugPage]()}} {
 		fmt.Fprintf(out, "export type %s = %s\n", alias.name, g.ts(alias.t))
 	}
 	if *check {

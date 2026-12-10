@@ -7,7 +7,7 @@ export const ru = {
   viewShare: 'Посмотреть раздачу',
   confirmStopShare: 'Остановить раздачу?',
   confirmStopShares: 'Остановить выбранные раздачи?',
-  moreSharedFiles: (count: number) => `и ещё ${count} шт.`,
+  shareMimicryListTitle: 'Приложения в раздаче',
   shareTitle: 'Приложения готовы к установке',
   shareSafariRequired: (publicMode: boolean) =>
     `Откройте эту страницу в Safari на iPhone/iPad${publicMode ? '' : ' в той же локальной сети'} и следуйте инструкциям установки.`,
@@ -108,7 +108,7 @@ export const en: typeof ru = {
   viewShare: 'View hosting session',
   confirmStopShare: 'Stop hosting?',
   confirmStopShares: 'Stop selected hosting sessions?',
-  moreSharedFiles: (count: number) => `and ${count} more`,
+  shareMimicryListTitle: 'Apps in share',
   shareTitle: 'Your apps are ready to install',
   shareSafariRequired: (publicMode: boolean) =>
     `Open this page in Safari on your iPhone/iPad${publicMode ? '' : ' on the same local network'} and follow the installation instructions.`,

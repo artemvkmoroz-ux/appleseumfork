@@ -13,10 +13,6 @@ export function useClientPagination<T>(
   const pageSize = options.pageSize ?? localSize
   const pageIndex = ref(0)
 
-  watch(items, () => {
-    pageIndex.value = 0
-  })
-
   watch([() => items().length, pageSize], ([total, size]) => {
     const maxPage = Math.max(0, Math.ceil(total / size) - 1)
     if (pageIndex.value > maxPage) pageIndex.value = maxPage

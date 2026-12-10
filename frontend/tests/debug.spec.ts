@@ -163,7 +163,7 @@ test('custom debug type list sends repeated filter values and clears the filter'
   for (const width of [375, 1_280]) {
     await page.setViewportSize({ width, height: 900 })
     expect(
-      await trigger.locator('span').evaluate((node) => {
+      await trigger.locator('.choice-label > span').evaluate((node) => {
         const range = document.createRange()
         range.selectNodeContents(node)
         return range.getClientRects().length

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"appleseum/backend/internal/fault"
+	"appleseum/backend/internal/storeindex"
 )
 
 const (
@@ -30,7 +31,33 @@ const (
 	maxNumberLength        = 32
 	maxDrmKeyImportBytes   = 65_536
 	maxDrmKeyLabelRunes    = 128
+	maxFilterValuesCount   = 64
 )
+
+// StoreSortKeys lists the sortable columns supported by the Store catalog.
+var StoreSortKeys = []string{"name", "releasedAt", "size"}
+
+// Store validation predicates delegated to storeindex so API handlers stay decoupled from codec internals.
+func ValidCategoryId(value string) bool { return storeindex.ValidCategoryId(value) }
+func ValidProductId(value string) bool  { return storeindex.ValidProductId(value) }
+func ValidTagId(value string) bool      { return storeindex.ValidTagId(value) }
+func ValidCountryCode(value string) bool {
+	return storeindex.ValidCountryCode(value)
+}
+func ValidIconName(value string) bool { return storeindex.ValidIconName(value) }
+func ValidCdHash(value string) bool   { return storeindex.ValidCdHash(value) }
+
+func validIdList(ids []string, max int, check func(string) bool) bool {
+	if len(ids) > max {
+		return false
+	}
+	for _, id := range ids {
+		if !check(id) {
+			return false
+		}
+	}
+	return true
+}
 
 // Text reports whether value is valid UTF-8 of at most max bytes without control characters.
 func Text(value string, max int) bool {
@@ -91,13 +118,20 @@ func validBundleId(value string) bool {
 	return value != "" && Text(value, MaxBundleIdLength) && !strings.ContainsFunc(value, unicode.IsSpace)
 }
 
-func distinctBundleIds(ids []string) bool {
+func validStoreItemId(value string) bool {
+	if prodId, ok := strings.CutPrefix(value, "product:"); ok {
+		return storeindex.ValidProductId(prodId)
+	}
+	return validBundleId(value)
+}
+
+func distinctStoreItemIds(ids []string) bool {
 	if len(ids) > MaxSelectionSize {
 		return false
 	}
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		if !validBundleId(id) || seen[id] {
+		if !validStoreItemId(id) || seen[id] {
 			return false
 		}
 		seen[id] = true
@@ -105,20 +139,35 @@ func distinctBundleIds(ids []string) bool {
 	return true
 }
 
+func validStoreFilter(f *Filter) bool {
+	if f == nil {
+		return true
+	}
+	return validIdList(f.Countries, maxFilterValuesCount, func(c string) bool { return c == "none" || storeindex.ValidCountryCode(c) }) &&
+		validIdList(f.Categories, maxFilterValuesCount, storeindex.ValidCategoryId) &&
+		validIdList(f.Tags, maxFilterValuesCount, storeindex.ValidTagId)
+}
+
 // For checks a selection of a table's rows: catalog apps by App Store id,
-// store apps by bundle id, library files and shares by UUID, each list with only its own filter.
+// store items by product:<uuid> or bundle id, library files and shares by UUID, each list with only its own filter.
 func (s Selection) For(table Table) error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
-	if f := s.Filter; f != nil && (f.Delisted && table != CatalogTable || f.Mine && table != LibraryTable) {
-		return fault.InvalidRequest
+	if f := s.Filter; f != nil {
+		hasStoreFilters := len(f.Countries) > 0 || len(f.Categories) > 0 || len(f.Tags) > 0
+		if f.Delisted && table != CatalogTable || f.Mine && table != LibraryTable || hasStoreFilters && table != StoreTable {
+			return fault.InvalidRequest
+		}
+		if table == StoreTable && !validStoreFilter(f) {
+			return fault.InvalidRequest
+		}
 	}
 	switch table {
 	case CatalogTable:
 		return invalid(numbers(s.Ids))
 	case StoreTable:
-		return invalid(distinctBundleIds(s.Ids))
+		return invalid(distinctStoreItemIds(s.Ids))
 	default:
 		return invalid(distinctUuids(s.Ids))
 	}

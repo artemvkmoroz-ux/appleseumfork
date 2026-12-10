@@ -30,11 +30,7 @@ export function useLibrary(
     () => state.value.mode.public && state.value.mode.sharedLibrary && !state.value.mode.service,
   )
 
-  const rowRetryEligible = (row: LibraryItem) =>
-    row.status === 'failed' && Number(row.appId) > 0 && row.canManage
-
-  const canRetryRow = (row: LibraryItem) =>
-    Boolean(state.value.account) && !state.value.mode.service && rowRetryEligible(row)
+  const canRetryRow = (row: LibraryItem) => Boolean(row.canRetry)
 
   // The browser's own upload leads the downloads until the server lists it.
   function withLocalTransfer(items: LibraryItem[]) {
@@ -50,7 +46,7 @@ export function useLibrary(
       if (!selected.has(row.id)) continue
       flag(manageable, row.id, row.canManage)
       flag(ready, row.id, row.status === 'done')
-      flag(retryable, row.id, rowRetryEligible(row))
+      flag(retryable, row.id, Boolean(row.canRetry))
       flag(multiVersion, row.id, row.status === 'done' && (row.versionCount ?? 1) > 1)
     }
   }
@@ -102,9 +98,7 @@ export function useLibrary(
   const canShare = computed(() => readyIds.value.length > 0)
   const hasNonReadySelected = computed(() => list.marked.value.size > readyIds.value.length)
   const hasMultiVersionSelected = computed(() => multiVersionIds.value.length > 0)
-  const canRetry = computed(
-    () => Boolean(state.value.account) && !state.value.mode.service && retryIds.value.length > 0,
-  )
+  const canRetry = computed(() => retryIds.value.length > 0)
   const canManage = computed(
     () =>
       list.marked.value.size > 0 &&

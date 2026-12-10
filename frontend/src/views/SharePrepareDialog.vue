@@ -142,9 +142,13 @@ const issueRows = computed<IssueRow[]>(() => {
       }
     }
     if (reasons.length > 0) {
+      const displayName =
+        item.productId && item.bundleName && item.bundleName !== item.name
+          ? `${item.name} (${item.bundleName})`
+          : item.name
       rows.push({
         id: item.id,
-        name: item.name,
+        name: displayName,
         icon: item.icon,
         tone,
         reason: reasons.join('; '),

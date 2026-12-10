@@ -16,6 +16,7 @@ type StoreSourceInfo struct {
 	ReleaseId   string     `json:"releaseId"`
 	SyncedAt    string     `json:"syncedAt"`
 	Syncing     bool       `json:"syncing"`
+	Draft       bool       `json:"draft,omitempty"`
 	Error       fault.Code `json:"error"`
 	AppCount    int        `json:"appCount"`
 }
@@ -26,89 +27,124 @@ type StoreListResult struct {
 	DefStore string            `json:"defStore"`
 }
 
+// StoreCategory describes one catalog category attached to an app or available in filters.
+type StoreCategory struct {
+	Id   string                   `json:"id"`
+	Name storeindex.LocalizedText `json:"name"`
+}
+
 // StoreTag describes one public tag attached to a store catalog item or detail view.
 type StoreTag struct {
-	Id     string              `json:"id"`
-	Name   string              `json:"name"`
-	Color  storeindex.TagColor `json:"color"`
-	Weight int                 `json:"weight"`
+	Id     string                   `json:"id"`
+	Name   storeindex.LocalizedText `json:"name"`
+	Color  storeindex.TagColor      `json:"color"`
+	Weight int                      `json:"weight"`
 }
 
-// StoreCatalogItem describes one app entry in a store catalog page.
+// StoreFacets describes available filter facets computed from the store catalog index.
+type StoreFacets struct {
+	Countries    []string        `json:"countries"`
+	HasNoCountry bool            `json:"hasNoCountry"`
+	Categories   []StoreCategory `json:"categories"`
+	Tags         []StoreTag      `json:"tags"`
+}
+
+// StoreCatalogItem describes one product or standalone bundle row in a store catalog page.
 type StoreCatalogItem struct {
-	Cursor       string     `json:"cursor"`
-	Id           string     `json:"id"`
-	BundleId     string     `json:"bundleId"`
-	AppId        string     `json:"appId"`
-	Name         string     `json:"name"`
-	ArtistName   string     `json:"artistName"`
-	Icon         string     `json:"icon"`
-	Tags         []StoreTag `json:"tags"`
-	Version      string     `json:"version"`
-	Build        string     `json:"build"`
-	MinimumOs    string     `json:"minimumOs"`
-	ReleasedAt   string     `json:"releasedAt"`
-	Size         int64      `json:"size"`
-	VersionCount int        `json:"versionCount"`
-	InLibrary    bool       `json:"inLibrary"`
+	Cursor       string          `json:"cursor"`
+	Id           string          `json:"id"`
+	ProductId    string          `json:"productId"`
+	BundleId     string          `json:"bundleId"`
+	AppId        string          `json:"appId"`
+	Name         string          `json:"name"`
+	ArtistName   string          `json:"artistName"`
+	Icon         string          `json:"icon"`
+	Country      string          `json:"country"`
+	Categories   []StoreCategory `json:"categories"`
+	Tags         []StoreTag      `json:"tags"`
+	Version      string          `json:"version"`
+	Build        string          `json:"build"`
+	MinimumOs    string          `json:"minimumOs"`
+	ReleasedAt   string          `json:"releasedAt"`
+	Size         int64           `json:"size"`
+	VersionCount int             `json:"versionCount"`
+	InLibrary    bool            `json:"inLibrary"`
 }
 
-// StoreCatalogPage is one cursor page of store catalog items.
-type StoreCatalogPage = Page[StoreCatalogItem]
+// StoreCatalogPage is one cursor page of store catalog items along with available filter facets.
+type StoreCatalogPage struct {
+	Total    int64              `json:"total"`
+	Items    []StoreCatalogItem `json:"items"`
+	Next     bool               `json:"next"`
+	Previous bool               `json:"previous"`
+	Facets   StoreFacets        `json:"facets"`
+}
 
-// StoreVersionOption describes one downloadable build of a store app.
+// StoreVersionOption describes one downloadable IPA build within a product or standalone bundle.
 type StoreVersionOption struct {
-	Version    string `json:"version"`
-	Build      string `json:"build"`
-	MinimumOs  string `json:"minimumOs"`
-	ReleasedAt string `json:"releasedAt"`
-	CdHash     string `json:"cdHash"`
-	Sha256     string `json:"sha256"`
-	FilePath   string `json:"filePath"`
-	Size       int64  `json:"size"`
-	InLibrary  bool   `json:"inLibrary"`
-	Latest     bool   `json:"latest"`
+	BundleId      string     `json:"bundleId"`
+	BundleName    string     `json:"bundleName"`
+	DeveloperName string     `json:"developerName"`
+	DeveloperUrl  string     `json:"developerUrl"`
+	AppId         string     `json:"appId"`
+	Icon          string     `json:"icon"`
+	Tags          []StoreTag `json:"tags,omitempty"`
+	Version       string     `json:"version"`
+	Build         string     `json:"build"`
+	MinimumOs     string     `json:"minimumOs"`
+	ReleasedAt    string     `json:"releasedAt"`
+	CdHash        string     `json:"cdHash"`
+	Sha256        string     `json:"sha256"`
+	FilePath      string     `json:"filePath"`
+	Size          int64      `json:"size"`
+	InLibrary     bool       `json:"inLibrary"`
+	Latest        bool       `json:"latest"`
 }
 
-// StoreAppVersions lists all available versions of one store app.
+// StoreAppVersions lists all available builds across a product's bundles or for one standalone bundle.
 type StoreAppVersions struct {
+	Id           string               `json:"id"`
+	ProductId    string               `json:"productId"`
 	BundleId     string               `json:"bundleId"`
 	AppId        string               `json:"appId"`
 	Name         string               `json:"name"`
 	ArtistName   string               `json:"artistName"`
 	DeveloperUrl string               `json:"developerUrl"`
 	Icon         string               `json:"icon"`
+	Country      string               `json:"country"`
+	Categories   []StoreCategory      `json:"categories"`
 	Tags         []StoreTag           `json:"tags"`
 	Aliases      []string             `json:"aliases"`
 	Versions     []StoreVersionOption `json:"versions"`
 }
 
-// StoreVersionsRequest asks for available versions of selected bundle identifiers.
+// StoreVersionsRequest asks for available versions of selected catalog item identifiers.
 type StoreVersionsRequest struct {
 	StoreId string   `json:"storeId"`
 	Ids     []string `json:"ids"`
 }
 
-// Validate checks the store identifier and distinct bundle identifiers.
+// Validate checks the store identifier and distinct catalog item identifiers.
 func (r StoreVersionsRequest) Validate() error {
-	if !validOptionalStoreId(r.StoreId) || len(r.Ids) == 0 || !distinctBundleIds(r.Ids) {
+	if !validOptionalStoreId(r.StoreId) || len(r.Ids) == 0 || !distinctStoreItemIds(r.Ids) {
 		return fault.InvalidRequest
 	}
 	return nil
 }
 
-// StoreVersionsResult returns versions for the requested store apps.
+// StoreVersionsResult returns versions for the requested store items.
 type StoreVersionsResult struct {
 	Apps []StoreAppVersions `json:"apps"`
 }
 
-// StoreDownloadVersion selects a specific build by CdHash for one app.
+// StoreDownloadVersion selects a specific build by CdHash for one catalog item.
 type StoreDownloadVersion struct {
+	ItemId   string `json:"itemId,omitempty"`
 	BundleId string `json:"bundleId"`
 	CdHash   string `json:"cdHash"`
 }
 
-// StoreDownloadRequest queues selected store apps (optionally pinning specific builds).
+// StoreDownloadRequest queues selected store items (optionally pinning specific builds).
 type StoreDownloadRequest struct {
 	StoreId   string                 `json:"storeId"`
 	Selection Selection              `json:"selection"`
@@ -128,10 +164,14 @@ func (r StoreDownloadRequest) Validate() error {
 	}
 	seen := make(map[string]bool, len(r.Versions))
 	for _, v := range r.Versions {
-		if !validBundleId(v.BundleId) || !validCdHash(v.CdHash) || seen[v.BundleId] {
+		key := v.ItemId
+		if key == "" {
+			key = v.BundleId
+		}
+		if !validStoreItemId(key) || !validBundleId(v.BundleId) || !storeindex.ValidCdHash(v.CdHash) || seen[key] {
 			return fault.InvalidRequest
 		}
-		seen[v.BundleId] = true
+		seen[key] = true
 	}
 	return nil
 }
@@ -154,8 +194,4 @@ func ValidStoreId(value string) bool {
 
 func validOptionalStoreId(value string) bool {
 	return value == "" || ValidStoreId(value)
-}
-
-func validCdHash(value string) bool {
-	return storeindex.ValidCdHash(value)
 }

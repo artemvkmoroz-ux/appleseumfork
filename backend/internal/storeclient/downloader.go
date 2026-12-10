@@ -62,6 +62,10 @@ func (s *Service) downloadNext() bool {
 		s.report("store_download_claim", err)
 		return false
 	}
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
 
 	ctx, cancel := context.WithTimeout(s.ctx, downloadTimeout)
 	defer cancel()

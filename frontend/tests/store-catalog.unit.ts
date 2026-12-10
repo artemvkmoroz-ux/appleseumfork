@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { effectScope, ref } from 'vue'
 import { useStoreCatalog } from '../src/composables/useStoreCatalog.ts'
+import { readStoreFilters } from '../src/composables/storeFilterStorage.ts'
 import type { State, StoreSourceInfo } from '../src/api/types.ts'
 
 const defStoreId = 'hyperion-cs/appleseum-store'
@@ -204,4 +205,307 @@ test('deactivating the store tab stops sync polling and ignores late responses',
 
   assert.equal(store.selectedStore.value?.syncing, true)
   assert.equal(requests.length, 0)
+})
+
+test('store catalog ignores persisted server table sort and persists/prunes localStorage filters', async (t) => {
+  const savedFilters = new Map<string, string>()
+  const requests: Array<{ path: string; finish: (body: unknown) => void }> = []
+  t.mock.method(globalThis, 'fetch', (path: string) => {
+    const entry = { path, finish: (_body: unknown) => {} }
+    requests.push(entry)
+    return new Promise<Response>((resolve) => {
+      entry.finish = (body) => resolve(Response.json(body))
+    })
+  })
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const priorStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  savedFilters.set(
+    `appleseum.storeFilters.${defStoreId}`,
+    JSON.stringify({
+      countries: ['ru', 'none', 'zz', 'bad-country'],
+      categories: ['cat1', 'bad category!'],
+      tags: ['00000000-0000-4000-8000-000000000099', 'not-a-uuid'],
+    }),
+  )
+  savedFilters.set(
+    'appleseum.storeFilters',
+    JSON.stringify({ countries: ['us'], categories: [], tags: [] }),
+  )
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { matchMedia: () => ({ matches: false }) },
+  })
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => savedFilters.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        savedFilters.set(k, v)
+      },
+      removeItem: (k: string) => {
+        savedFilters.delete(k)
+      },
+    },
+  })
+  t.after(() => {
+    for (const [key, prior] of [
+      ['window', priorWindow],
+      ['localStorage', priorStorage],
+    ] as const) {
+      if (prior) Object.defineProperty(globalThis, key, prior)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  })
+
+  assert.deepEqual(readStoreFilters(defStoreId), {
+    countries: ['ru', 'none', 'zz'],
+    categories: ['cat1'],
+    tags: ['00000000-0000-4000-8000-000000000099'],
+  })
+  assert.deepEqual(readStoreFilters('other/store'), {
+    countries: [],
+    categories: [],
+    tags: [],
+  })
+
+  // Server table settings say size/desc, but StoreCatalog always opens on name/asc.
+  const state = ref({
+    tables: { store: { value: { sort: 'size', direction: 'desc' }, revision: 2 } },
+    downloadsActive: false,
+    mode: { public: false, sharedLibrary: false, service: false },
+    catalog: { status: 'ready' },
+  } as State)
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const store = scope.run(() => useStoreCatalog({ state, error: ref(''), active: ref(true) }))!
+
+  assert.equal(store.sort.value, 'name')
+  assert.equal(store.direction.value, 'asc')
+
+  const firstCat = nextPending(requests, '/api/store/catalog')
+  assert.ok(firstCat.path.includes('sort=name&direction=asc'))
+  assert.ok(firstCat.path.includes('countries=ru%2Cnone%2Czz'))
+  const firstStores = nextPending(requests, '/api/store/stores')
+  firstStores.finish({ stores: [storeInfo()], defStore: defStoreId })
+
+  // Respond with facets lacking 'zz' country, 'none', and the stale tag UUID -> auto-prunes and reloads.
+  firstCat.finish({
+    total: 1,
+    items: [],
+    next: false,
+    previous: false,
+    facets: {
+      countries: ['ru'],
+      hasNoCountry: false,
+      categories: [{ id: 'cat1', name: 'Cat 1' }],
+      tags: [
+        { id: '00000000-0000-4000-8000-000000000001', name: 'Tag 1', color: 'blue', weight: 1 },
+      ],
+    },
+  })
+  await setImmediate()
+
+  assert.deepEqual(store.filters.value, { countries: ['ru'], categories: ['cat1'], tags: [] })
+  const prunedReload = nextPending(requests, '/api/store/catalog')
+  assert.ok(prunedReload.path.includes('countries=ru&categories=cat1'))
+  assert.ok(!prunedReload.path.includes('tags='))
+  prunedReload.finish({ total: 0, items: [], next: false, previous: false })
+  await setImmediate()
+
+  // Changing sort does NOT emit PUT /table-settings/store.
+  store.changeSort('releasedAt')
+  assert.equal(
+    requests.some((r) => r.path.includes('table-settings')),
+    false,
+  )
+})
+
+function setupStoreEnv(
+  t: TestContext,
+  options: { storeAdmin?: boolean; initialStorage?: Record<string, string> } = {},
+) {
+  const storage = new Map<string, string>(Object.entries(options.initialStorage ?? {}))
+  const requests: Array<{ path: string; finish: (body: unknown) => void }> = []
+  t.mock.method(globalThis, 'fetch', (path: string) => {
+    const entry = { path, finish: (_body: unknown) => {} }
+    requests.push(entry)
+    return new Promise<Response>((resolve) => {
+      entry.finish = (body) => resolve(Response.json(body))
+    })
+  })
+  const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const priorStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { matchMedia: () => ({ matches: false }) },
+  })
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storage.set(k, v)
+      },
+      removeItem: (k: string) => {
+        storage.delete(k)
+      },
+    },
+  })
+  t.after(() => {
+    for (const [key, prior] of [
+      ['window', priorWindow],
+      ['localStorage', priorStorage],
+    ] as const) {
+      if (prior) Object.defineProperty(globalThis, key, prior)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  })
+
+  const state = ref({
+    tables: {},
+    downloadsActive: false,
+    mode: {
+      public: false,
+      sharedLibrary: false,
+      service: false,
+      storeAdmin: Boolean(options.storeAdmin),
+    },
+    catalog: { status: 'ready' },
+  } as State)
+  const error = ref('')
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const store = scope.run(() => useStoreCatalog({ state, error, active: ref(true) }))!
+  return { storage, requests, store, error }
+}
+
+test('store catalog persists selected source including admin draft when storeAdmin is enabled', async (t) => {
+  const first = setupStoreEnv(t, { storeAdmin: true })
+  const catReq = nextPending(first.requests, '/api/store/catalog')
+  const storesReq = nextPending(first.requests, '/api/store/stores')
+  storesReq.finish({
+    stores: [storeInfo(), storeInfo({ id: 'local/draft', name: 'Draft', draft: true })],
+    defStore: defStoreId,
+  })
+  catReq.finish(catalogPage('app.one'))
+  await setImmediate()
+
+  first.store.storeId.value = 'local/draft'
+  assert.equal(first.storage.get('appleseum.storeSource'), 'local/draft')
+  await setImmediate()
+  const draftCat = nextPending(first.requests, '/api/store/catalog')
+  assert.ok(draftCat.path.includes('store=local%2Fdraft'))
+  draftCat.finish(catalogPage('draft.one'))
+  await setImmediate()
+
+  // Re-mounting with storeAdmin restores local/draft immediately.
+  const second = setupStoreEnv(t, {
+    storeAdmin: true,
+    initialStorage: { 'appleseum.storeSource': 'local/draft' },
+  })
+  assert.equal(second.store.storeId.value, 'local/draft')
+  const restoredCat = nextPending(second.requests, '/api/store/catalog')
+  assert.ok(restoredCat.path.includes('store=local%2Fdraft'))
+  restoredCat.finish(catalogPage('draft.one'))
+  nextPending(second.requests, '/api/store/stores').finish({
+    stores: [storeInfo(), storeInfo({ id: 'local/draft', name: 'Draft', draft: true })],
+    defStore: defStoreId,
+  })
+  await setImmediate()
+  assert.equal(second.store.storeId.value, 'local/draft')
+})
+
+test('store catalog ignores saved local/draft without storeAdmin and keeps saved preference', async (t) => {
+  const { storage, requests, store } = setupStoreEnv(t, {
+    storeAdmin: false,
+    initialStorage: { 'appleseum.storeSource': 'local/draft' },
+  })
+  assert.equal(store.storeId.value, defStoreId)
+  assert.equal(storage.get('appleseum.storeSource'), 'local/draft')
+
+  const catReq = nextPending(requests, '/api/store/catalog')
+  assert.ok(catReq.path.includes(`store=${encodeURIComponent(defStoreId)}`))
+  catReq.finish(catalogPage('app.one'))
+  nextPending(requests, '/api/store/stores').finish({
+    stores: [storeInfo()],
+    defStore: defStoreId,
+  })
+  await setImmediate()
+  assert.equal(storage.get('appleseum.storeSource'), 'local/draft')
+})
+
+test('store catalog falls back to defStore and clears error when saved source is unavailable', async (t) => {
+  const { storage, requests, store, error } = setupStoreEnv(t, {
+    storeAdmin: true,
+    initialStorage: { 'appleseum.storeSource': 'other/unavailable' },
+  })
+  assert.equal(store.storeId.value, 'other/unavailable')
+
+  const badCat = nextPending(requests, '/api/store/catalog')
+  assert.ok(badCat.path.includes('store=other%2Funavailable'))
+  const storesReq = nextPending(requests, '/api/store/stores')
+
+  error.value = 'store_unavailable'
+  badCat.finish(catalogPage('empty'))
+  storesReq.finish({
+    stores: [storeInfo({ id: 'extra/repo' }), storeInfo({ id: defStoreId })],
+    defStore: defStoreId,
+  })
+  await setImmediate()
+
+  assert.equal(store.storeId.value, defStoreId)
+  assert.equal(error.value, '')
+  assert.equal(storage.get('appleseum.storeSource'), defStoreId)
+  const fallbackCat = nextPending(requests, '/api/store/catalog')
+  assert.ok(fallbackCat.path.includes(`store=${encodeURIComponent(defStoreId)}`))
+  fallbackCat.finish(catalogPage('app.one'))
+  await setImmediate()
+  store.clearFilters()
+  assert.equal(storage.has('appleseum.storeFilters'), false)
+})
+
+test('store catalog defaults to relevance sort during search, allows manual override, and restores prior sort when cleared', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { requests, store } = storeCatalog(t)
+
+  nextPending(requests, '/api/store/catalog').finish(catalogPage('app.one'))
+  nextPending(requests, '/api/store/stores').finish({
+    stores: [storeInfo({ syncing: false })],
+    defStore: defStoreId,
+  })
+  await setImmediate()
+  assert.equal(store.sort.value, 'name')
+
+  // Entering search activates hidden relevance sort.
+  store.query.value = 'vk'
+  t.mock.timers.tick(300)
+  const searchReq = nextPending(requests, '/api/store/catalog')
+  assert.ok(searchReq.path.includes('sort=relevance'))
+  assert.ok(searchReq.path.includes('direction=asc'))
+  searchReq.finish(catalogPage('app.vk'))
+  await setImmediate()
+
+  // Manual column sort overrides relevance while searching.
+  store.changeSort('size')
+  const manualReq = nextPending(requests, '/api/store/catalog')
+  assert.ok(manualReq.path.includes('sort=size'))
+  assert.ok(manualReq.path.includes('q=vk'))
+  manualReq.finish(catalogPage('app.vk'))
+  await setImmediate()
+
+  // Updating search to a new non-empty query resets back to relevance.
+  store.query.value = 'sber'
+  t.mock.timers.tick(300)
+  const nextSearchReq = nextPending(requests, '/api/store/catalog')
+  assert.ok(nextSearchReq.path.includes('sort=relevance'))
+  nextSearchReq.finish(catalogPage('app.sber'))
+  await setImmediate()
+
+  // Clearing search restores the prior manual sort.
+  store.query.value = ''
+  t.mock.timers.tick(300)
+  const clearedReq = nextPending(requests, '/api/store/catalog')
+  assert.ok(clearedReq.path.includes('sort=size'))
+  assert.ok(!clearedReq.path.includes('q='))
+  clearedReq.finish(catalogPage('app.one'))
 })

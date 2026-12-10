@@ -136,16 +136,22 @@ func ReadIconsZip(zipBytes []byte) (map[string][]byte, error) {
 	return out, nil
 }
 
-// ReferencedIcons returns the deduplicated sorted list of non-empty icon filenames in idx.Apps.
+// ReferencedIcons returns the deduplicated sorted list of non-empty icon filenames in idx.Products and idx.Bundles.
 func ReferencedIcons(idx Index) []string {
-	seen := make(map[string]bool, len(idx.Apps))
+	seen := make(map[string]bool, len(idx.Products)+len(idx.Bundles))
 	var out []string
-	for _, app := range idx.Apps {
-		if app.Icon == "" || seen[app.Icon] {
-			continue
+	collect := func(name string) {
+		if name == "" || seen[name] {
+			return
 		}
-		seen[app.Icon] = true
-		out = append(out, app.Icon)
+		seen[name] = true
+		out = append(out, name)
+	}
+	for _, prod := range idx.Products {
+		collect(prod.Icon)
+	}
+	for _, b := range idx.Bundles {
+		collect(b.Icon)
 	}
 	slices.Sort(out)
 	return out

@@ -49,6 +49,9 @@ var statuses = map[fault.Code]int{
 	fault.DeviceAuthenticationRequired: http.StatusForbidden,
 	fault.NotFound:                     http.StatusNotFound,
 	fault.StoreInvalidTag:              http.StatusBadRequest,
+	fault.StoreInvalidCategory:         http.StatusBadRequest,
+	fault.StoreInvalidProduct:          http.StatusBadRequest,
+	fault.StoreInvalidIcon:             http.StatusBadRequest,
 	fault.ImportTooLarge:               http.StatusRequestEntityTooLarge,
 	fault.RateLimited:                  http.StatusTooManyRequests,
 	fault.ImportBusy:                   http.StatusTooManyRequests,
@@ -67,6 +70,7 @@ var statuses = map[fault.Code]int{
 	fault.DrmUnavailable:                http.StatusBadGateway,
 	fault.StoreGithubUnavailable:        http.StatusBadGateway,
 	fault.StoreUnavailable:              http.StatusBadGateway,
+	fault.StoreUnsupportedVersion:       http.StatusUnprocessableEntity,
 	fault.StoreGithubRejected:           http.StatusUnprocessableEntity,
 	fault.StoreRepoEmpty:                http.StatusConflict,
 

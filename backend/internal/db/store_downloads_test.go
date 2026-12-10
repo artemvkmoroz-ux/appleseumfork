@@ -4,9 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"appleseum/backend/internal/fault"
+	"appleseum/backend/internal/paging"
+	"appleseum/backend/internal/searchnorm"
 	"appleseum/backend/internal/wire"
 	"github.com/hyperion-cs/appleseum/applekit/ipa"
 )
@@ -94,5 +97,217 @@ func TestStoreDownloadLifecycleAndSourceDetails(t *testing.T) {
 	again.Id = NewId()
 	if enq, err := s.EnqueueStoreDownloads(ctx, scope, "local", []StoreDownloadInput{again}); err != nil || enq != 0 {
 		t.Fatalf("expected ready dedup: enq=%d err=%v", enq, err)
+	}
+}
+
+func TestStoreProjectionGroupingSearchFallbackAndIsolation(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	if _, err := s.conn.Exec("INSERT INTO sessions(id,scope,csrf) VALUES('local','local','fixture')"); err != nil {
+		t.Fatal(err)
+	}
+	scope := Scope{}
+
+	publishStorePkg := func(storeId, bundle, name, version, releasedAt string, appId int64) string {
+		t.Helper()
+		id := NewId()
+		in := StoreDownloadInput{
+			Id:         id,
+			StoreId:    storeId,
+			Name:       name,
+			Bundle:     bundle,
+			Version:    version,
+			Build:      version,
+			MinOs:      "15.0",
+			ReleasedAt: releasedAt,
+			CdHash:     (strings.ReplaceAll(id, "-", "") + "00000000")[:40],
+			Url:        "https://example.com/" + id + ".ipa",
+			Sha256:     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			AppId:      appId,
+			Size:       128,
+		}
+		if _, err := s.EnqueueStoreDownloads(ctx, scope, "local", []StoreDownloadInput{in}); err != nil {
+			t.Fatal(err)
+		}
+		job, ok, err := s.ClaimStoreDownload(ctx)
+		if err != nil || !ok || job.Id != id {
+			t.Fatalf("ClaimStoreDownload(%s): ok=%v job=%+v err=%v", id, ok, job, err)
+		}
+		partial := filepath.Join(s.Directory(), "packages", id+".partial")
+		if err := os.WriteFile(partial, []byte("ipa-data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PublishStoreDownload(ctx, partial, ipa.Metadata{
+			Bundle:         bundle,
+			Name:           name,
+			DisplayVersion: version,
+			Version:        version,
+			MinimumOs:      "15.0",
+		}, job, 8); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+
+	origId := publishStorePkg("org/repo", "ru.rshb.dbo", "РСХБ Оригинал", "1.0", "2025-01-01T00:00:00Z", 101)
+	mimicId := publishStorePkg("org/repo", "ru.rshb.mimic", "Учет финансов", "2.0", "2026-01-01T00:00:00Z", 102)
+	draftId := publishStorePkg("local/draft", "com.draft.shared", "Draft Mimic", "1.0", "2026-02-01T00:00:00Z", 103)
+
+	// App Store package with overlapping bundle ID must remain completely isolated from store_index_bundles.
+	appStoreId := NewId()
+	partialAs := filepath.Join(s.Directory(), "packages", appStoreId+".partial")
+	if err := os.WriteFile(partialAs, []byte("as-ipa"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginImport(ctx, Import{Id: appStoreId, SessionId: "local", Name: "AppStore RSHB", AppId: 201}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.conn.Exec("UPDATE packages SET source='appstore' WHERE id=?", appStoreId); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PublishDownload(ctx, scope, appStoreId, partialAs, ipa.Metadata{
+		Bundle:         "ru.rshb.dbo",
+		Name:           "AppStore RSHB",
+		DisplayVersion: "1.0",
+		Version:        "1.0",
+		MinimumOs:      "15.0",
+	}, 6, "1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project two RSHB bundles into one product + one fallback bundle in org/repo (not local/draft).
+	s.SetDefaultStore("org/repo")
+	docRshb := searchnorm.PrepareDoc("Россельхозбанк", "РСХБ", "RSHB")
+	docShared := searchnorm.PrepareDoc("Общий Продукт", "супер алиас")
+	normRshb, compactRshb := docRshb.IndexNorm(), docRshb.IndexCompact()
+	normShared, compactShared := docShared.IndexNorm(), docShared.IndexCompact()
+	if err := s.ReplaceStoreProjection(ctx, "org/repo", []StoreBundleProjection{
+		{
+			BundleId:      "ru.rshb.dbo",
+			ProductId:     "prod-rshb",
+			DisplayName:   "Россельхозбанк",
+			SearchNorm:    normRshb,
+			SearchCompact: compactRshb,
+		},
+		{
+			BundleId:      "ru.rshb.mimic",
+			ProductId:     "prod-rshb",
+			DisplayName:   "Россельхозбанк",
+			SearchNorm:    normRshb,
+			SearchCompact: compactRshb,
+		},
+		{
+			BundleId:      "com.draft.shared",
+			ProductId:     "prod-shared",
+			DisplayName:   "Общий Продукт",
+			SearchNorm:    normShared,
+			SearchCompact: compactShared,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Library groups the two store packages under sp:prod-rshb; AppStore package stays separate; draft falls back to org/repo.
+	libPage, err := s.Library(ctx, scope, Query{Sort: "name", Page: paging.Page{Limit: 10}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if libPage.Total != 3 {
+		t.Fatalf("expected 3 library groups (1 store product + 1 fallback store product + 1 appstore), got %d: %+v", libPage.Total, libPage.Items)
+	}
+	byId := map[string]wire.LibraryItem{}
+	for _, it := range libPage.Items {
+		byId[it.Id] = it
+	}
+	if rshb, ok := byId[mimicId]; !ok || rshb.ProductId != "prod-rshb" || rshb.Name != "Россельхозбанк" || rshb.VersionCount != 2 {
+		t.Fatalf("expected grouped store product head on mimicId=%s, got %+v", mimicId, libPage.Items)
+	}
+	if asItem, ok := byId[appStoreId]; !ok || asItem.ProductId != "" || asItem.Name != "AppStore RSHB" || asItem.VersionCount != 1 {
+		t.Fatalf("expected appstore item unaffected by store projection, got %+v", byId[appStoreId])
+	}
+	if draftItem, ok := byId[draftId]; !ok || draftItem.ProductId != "prod-shared" || draftItem.Name != "Общий Продукт" {
+		t.Fatalf("expected draft store item to fall back to default store projection, got %+v", byId[draftId])
+	}
+
+	// PackageVersions and LibraryVersionGroups return both versions regardless of which member ID is passed.
+	vers, err := s.PackageVersions(ctx, scope, false, origId)
+	if err != nil || len(vers) != 2 {
+		t.Fatalf("PackageVersions(%s): %+v err=%v", origId, vers, err)
+	}
+	groups, err := s.LibraryVersionGroups(ctx, scope, false, []string{origId})
+	if err != nil || len(groups) != 1 || groups[0].Id != origId || groups[0].ProductId != "prod-rshb" || len(groups[0].Versions) != 2 {
+		t.Fatalf("LibraryVersionGroups: %+v err=%v", groups, err)
+	}
+
+	// Grouped selection and raw selection support product/alias search; AppStore item does not match "россельхоз".
+	groupedSel, err := s.LibraryGroupedSelection(ctx, scope, wire.Selection{Filter: &wire.Filter{Query: "рсхб"}}, false)
+	if err != nil || len(groupedSel) != 1 || groupedSel[0].VersionCount != 2 {
+		t.Fatalf("LibraryGroupedSelection by product alias failed: %+v err=%v", groupedSel, err)
+	}
+	sel, err := s.LibrarySelection(ctx, scope, wire.Selection{Filter: &wire.Filter{Query: "россельхоз"}}, false)
+	if err != nil || len(sel) != 2 {
+		t.Fatalf("expected 2 store packages matching product name (excluding appstore), got %d: %+v err=%v", len(sel), sel, err)
+	}
+	translitSel, err := s.LibraryGroupedSelection(ctx, scope, wire.Selection{Filter: &wire.Filter{Query: "rosselhozbank"}}, false)
+	if err != nil || len(translitSel) != 1 || translitSel[0].VersionCount != 2 {
+		t.Fatalf("LibraryGroupedSelection by transliterated product name failed: %+v err=%v", translitSel, err)
+	}
+	ruFromLatinAlias, err := s.LibraryGroupedSelection(ctx, scope, wire.Selection{Filter: &wire.Filter{Query: "super"}}, false)
+	if err != nil || len(ruFromLatinAlias) != 1 {
+		t.Fatalf("LibraryGroupedSelection by transliterated query for Cyrillic alias failed: %+v err=%v", ruFromLatinAlias, err)
+	}
+
+	// Create share on mimicId and verify SharePackages + Shares search by product alias.
+	shareId := NewId()
+	if err := s.CreateShare(ctx, NewShare{
+		Id:        shareId,
+		SessionId: "local",
+		Owner:     "local-user",
+		Name:      "Local",
+		Packages:  []string{mimicId},
+		Limit:     8,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sharePkgs, err := s.SharePackages(ctx, []string{shareId})
+	if err != nil || len(sharePkgs[shareId]) != 1 || sharePkgs[shareId][0].Bundle != "ru.rshb.mimic" || sharePkgs[shareId][0].SourceStore != "org/repo" {
+		t.Fatalf("SharePackages: %+v err=%v", sharePkgs, err)
+	}
+	sharesPage, err := s.Shares(ctx, scope, Query{Search: "рсхб", Sort: "createdAt", Desc: true, Page: paging.Page{Limit: 10}})
+	if err != nil || sharesPage.Total != 1 || sharesPage.Items[0].Id != shareId {
+		t.Fatalf("Shares search by product alias failed: %+v err=%v", sharesPage, err)
+	}
+
+	// Pruning inactive stores removes their projection rows and disbands product groups.
+	if err := s.PruneStoreProjections(ctx, []string{"other/repo"}); err != nil {
+		t.Fatal(err)
+	}
+	afterPrune, err := s.Library(ctx, scope, Query{Sort: "name", Page: paging.Page{Limit: 10}})
+	if err != nil || afterPrune.Total != 3 {
+		t.Fatalf("expected 3 rows after pruning org/repo projection (mimic split from dbo, dbo rows share bundle key), got total=%d err=%v", afterPrune.Total, err)
+	}
+	for _, it := range afterPrune.Items {
+		if it.ProductId != "" {
+			t.Fatalf("expected empty ProductId after pruning projection, got %+v", it)
+		}
+	}
+}
+
+func TestLegacyStoreSortPreferencesNormalized(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	sessionId := NewId()
+	if _, err := s.conn.ExecContext(ctx, `INSERT INTO sessions(id,scope,csrf) VALUES(?,'local','fixture')`, sessionId); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.conn.ExecContext(ctx, `INSERT INTO table_preferences(session_id,resource,sort,direction,delisted,mine,revision) VALUES(?,?,?,?,0,1,1)`, sessionId, string(wire.StoreTable), "status", "desc"); err != nil {
+		t.Fatal(err)
+	}
+	tables, err := s.Tables(ctx, sessionId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tables.Store.Value.Sort != "name" || tables.Store.Value.Direction != wire.Ascending {
+		t.Fatalf("expected invalid store sort preference normalized to name/asc, got %+v", tables.Store.Value)
 	}
 }

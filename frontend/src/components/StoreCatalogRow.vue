@@ -1,26 +1,25 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { tagColorClass } from '../api/tagColors.ts'
 import type { StoreCatalogItem } from '../api/types.ts'
 import { bytes, formatVersion, purchaseDate } from '../i18n/format.ts'
 import { t } from '../i18n/index.ts'
 import AppCell from './AppCell.vue'
 import Icon from './Icon.vue'
+import StoreTagList from './StoreTagList.vue'
 import TableRow from './TableRow.vue'
 
-const props = defineProps<{ row: StoreCatalogItem; marked: boolean; busy: boolean }>()
+const props = defineProps<{
+  row: StoreCatalogItem
+  marked: boolean
+  busy: boolean
+}>()
 defineEmits<{ toggle: []; activate: [] }>()
 
 const version = computed(() => formatVersion(props.row.version, props.row.minimumOs, ''))
 const moreVersions = computed(() =>
-  props.row.versionCount > 1 ? t.value.moreVersions(props.row.versionCount - 1) : '',
+  props.row.versionCount > 1 ? t.value.andMore(props.row.versionCount - 1) : '',
 )
-const releasedLabel = computed(() =>
-  props.row.releasedAt ? purchaseDate(props.row.releasedAt) : '',
-)
-const mobileVersionLine = computed(() =>
-  [version.value, releasedLabel.value, moreVersions.value].filter(Boolean).join(' '),
-)
+const releaseDate = computed(() => (props.row.releasedAt ? purchaseDate(props.row.releasedAt) : ''))
 </script>
 
 <template>
@@ -35,38 +34,45 @@ const mobileVersionLine = computed(() =>
     @activate="$emit('activate')"
   >
     <AppCell :app="row">
-      <div v-if="row.tags.length || row.inLibrary" class="store-tag-list row-tag-list">
-        <span
-          v-for="tag in row.tags"
-          :key="tag.id"
-          class="badge store-tag-badge"
-          :class="tagColorClass(tag.color)"
-        >
-          {{ tag.name }}
-        </span>
-        <span
-          v-if="row.inLibrary"
-          class="badge downloaded-badge"
-          :title="t.downloaded"
-          :aria-label="t.downloaded"
-        >
-          <Icon name="download" :size="14" />
-          {{ t.downloaded }}
-        </span>
+      <StoreTagList
+        v-if="(row.tags?.length ?? 0) || row.inLibrary"
+        :tags="row.tags"
+        class="row-tag-list"
+      >
+        <template #after>
+          <span
+            v-if="row.inLibrary"
+            class="badge downloaded-badge"
+            :title="t.downloaded"
+            :aria-label="t.downloaded"
+          >
+            <Icon name="download" :size="14" />
+            {{ t.downloaded }}
+          </span>
+        </template>
+      </StoreTagList>
+      <div class="store-mobile-details">
+        <div class="version-stack">
+          <div class="version-main">
+            <span class="version-primary">{{ releaseDate || version || t.noValue }}</span>
+            <span v-if="moreVersions" class="version-more">{{ moreVersions }}</span>
+          </div>
+          <div v-if="releaseDate && version" class="version-sub">{{ version }}</div>
+        </div>
+        <span class="store-mobile-size">{{ row.size > 0 ? bytes(row.size) : t.noValue }}</span>
       </div>
     </AppCell>
     <td class="detail-cell version-cell">
-      <div class="desktop-only">
-        <span>{{ version }}</span>
-        <small v-if="moreVersions" class="version-more">{{ moreVersions }}</small>
+      <div class="version-stack">
+        <div class="version-main">
+          <span class="version-primary">{{ releaseDate || version || t.noValue }}</span>
+          <span v-if="moreVersions" class="version-more">{{ moreVersions }}</span>
+        </div>
+        <div v-if="releaseDate && version" class="version-sub">{{ version }}</div>
       </div>
-      <span v-if="mobileVersionLine" class="mobile-only">{{ mobileVersionLine }}</span>
     </td>
     <td class="detail-cell size-cell">
       {{ row.size > 0 ? bytes(row.size) : t.noValue }}
-    </td>
-    <td class="detail-cell purchased-cell">
-      {{ releasedLabel || t.noValue }}
     </td>
   </TableRow>
 </template>
@@ -75,9 +81,52 @@ const mobileVersionLine = computed(() =>
 .row-tag-list {
   margin-top: var(--s1);
 }
-.version-cell .version-more {
-  display: block;
+.version-stack {
+  display: grid;
+  gap: 2px;
+}
+.version-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s1);
+  overflow-wrap: anywhere;
+}
+.version-primary {
+  color: var(--text);
+  font-weight: var(--medium);
+  font-size: var(--xs);
+  font-variant-numeric: tabular-nums;
+}
+.version-more {
   color: var(--muted);
   font-size: var(--xs);
+  font-weight: var(--normal);
+}
+.version-sub {
+  font-size: var(--xs);
+  color: var(--muted);
+}
+.store-mobile-details {
+  display: none;
+}
+.store-mobile-size {
+  font-size: var(--xs);
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+@media (max-width: 600px) {
+  .store-mobile-details {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s2);
+    margin-top: var(--s1);
+  }
+  .version-stack {
+    gap: 1px;
+  }
 }
 </style>

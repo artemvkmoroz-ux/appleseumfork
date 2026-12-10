@@ -110,10 +110,8 @@ test('scrollbar follows a zoomed visual viewport after horizontal and vertical p
 
 test.describe('native mobile pinch', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
-  test('pinch is blocked and externally forced zoom keeps the scrollbar at the visible edge', async ({
-    page,
-    browserName,
-  }) => {
+
+  test('pinch is blocked', async ({ page, browserName }) => {
     test.skip(browserName !== 'chromium', 'CDP controls native zoom only in Chromium')
     await overflow(page)
     const client = await page.context().newCDPSession(page)
@@ -124,7 +122,23 @@ test.describe('native mobile pinch', () => {
       gestureSourceType: 'touch',
     })
     expect((await metrics(page)).scale).toBe(1)
+  })
+
+  test('externally forced zoom keeps the scrollbar at the visible edge', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'CDP controls native zoom only in Chromium')
     // Force zoom independently of the page's gesture policy to exercise the layout fix.
+    await page.addInitScript(() => {
+      document.addEventListener('DOMContentLoaded', () => {
+        document
+          .querySelector('meta[name="viewport"]')
+          ?.setAttribute('content', 'width=device-width, initial-scale=1')
+      })
+    })
+    await overflow(page)
+    const client = await page.context().newCDPSession(page)
     await client.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 })
     await expect.poll(async () => (await metrics(page)).scale).toBe(2)
     for (const left of [330, 0, 330]) {

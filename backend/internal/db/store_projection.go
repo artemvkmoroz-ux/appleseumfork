@@ -1,0 +1,168 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"slices"
+	"strings"
+
+	"appleseum/backend/internal/searchnorm"
+)
+
+// StoreBundleProjection is the SQLite search/grouping projection of one store bundle from a cached index.
+type StoreBundleProjection struct {
+	BundleId      string
+	ProductId     string
+	DisplayName   string
+	SearchNorm    string
+	SearchCompact string
+}
+
+// SetDefaultStore configures the fallback store ID used when a package's original source_store is inactive.
+func (d *Db) SetDefaultStore(id string) {
+	d.defStoreMu.Lock()
+	d.defStore = id
+	d.defStoreMu.Unlock()
+}
+
+func (d *Db) fallbackStore() string {
+	d.defStoreMu.RLock()
+	id := d.defStore
+	d.defStoreMu.RUnlock()
+	return id
+}
+
+// ReplaceStoreProjection replaces the cached bundle projection for storeId atomically.
+func (d *Db) ReplaceStoreProjection(ctx context.Context, storeId string, rows []StoreBundleProjection) error {
+	if storeId == "" {
+		return nil
+	}
+	return d.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM store_index_bundles WHERE store_id=?", storeId); err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO store_index_bundles(store_id,bundle_id,product_id,display_name,search_norm,search_compact)
+ VALUES(?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, r := range rows {
+			if r.BundleId == "" {
+				continue
+			}
+			if _, err := stmt.ExecContext(ctx, storeId, r.BundleId, r.ProductId, r.DisplayName, r.SearchNorm, r.SearchCompact); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// PruneStoreProjections removes projections for stores no longer configured in the current process.
+func (d *Db) PruneStoreProjections(ctx context.Context, activeStoreIds []string) error {
+	return d.tx(ctx, func(tx *sql.Tx) error {
+		if len(activeStoreIds) == 0 {
+			_, err := tx.ExecContext(ctx, "DELETE FROM store_index_bundles")
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "DELETE FROM store_index_bundles WHERE store_id NOT IN (SELECT value FROM json_each(?))", jsonArray[string](activeStoreIds))
+		return err
+	})
+}
+
+func prefixAlias(alias string) string {
+	if alias == "" {
+		return ""
+	}
+	return alias + "."
+}
+
+func storeBundleSubquery(alias, tableAlias, selectExpr, def string) (string, []any) {
+	p := prefixAlias(alias)
+	sub := "(SELECT " + selectExpr + " FROM store_index_bundles " + tableAlias +
+		" WHERE " + tableAlias + ".bundle_id=" + p + "bundle" +
+		" AND (" + tableAlias + ".store_id=" + p + "source_store OR (? != '' AND " + tableAlias + ".store_id=?))" +
+		" ORDER BY CASE WHEN " + tableAlias + ".store_id=" + p + "source_store THEN 0 ELSE 1 END LIMIT 1)"
+	return sub, []any{def, def}
+}
+
+func (d *Db) storeProductIdExpr(alias string) (string, []any) {
+	p := prefixAlias(alias)
+	sub, args := storeBundleSubquery(alias, "sb", "sb.product_id", d.fallbackStore())
+	expr := "CASE WHEN " + p + "source='store' AND " + p + "bundle!='' THEN COALESCE(" + sub + ",'') ELSE '' END"
+	return expr, args
+}
+
+func (d *Db) storeDisplayNameExpr(alias string) (string, []any) {
+	p := prefixAlias(alias)
+	sub, args := storeBundleSubquery(alias, "sb", "CASE WHEN sb.product_id!='' AND sb.display_name!='' THEN sb.display_name ELSE "+p+"name END", d.fallbackStore())
+	expr := "CASE WHEN " + p + "source='store' AND " + p + "bundle!='' THEN COALESCE(" + sub + "," + p + "name) ELSE " + p + "name END"
+	return expr, args
+}
+
+func (d *Db) groupKeyExpr(scope Scope, alias string) (string, []any) {
+	prodExpr, args := d.storeProductIdExpr(alias)
+	return d.groupKeyFromProductExpr(scope, alias, prodExpr), args
+}
+
+func (d *Db) groupKeyFromProductExpr(scope Scope, alias, prodExpr string) string {
+	p := prefixAlias(alias)
+	prodRef := "NULLIF((" + prodExpr + "),'')"
+	base := "COALESCE('sp:'||" + prodRef + ", CASE WHEN " + p + "bundle!='' THEN 'b:'||" + p + "bundle WHEN " + p + "app_id>0 THEN 'a:'||" + p + "app_id ELSE 'p:'||" + p + "id END)"
+	if scope.Public && !scope.SharedLibrary {
+		return p + "account_id||':'||(" + base + ")"
+	}
+	return base
+}
+
+func appendBundleMatchForm(conds []string, args []any, words []string, compact string) ([]string, []any) {
+	if len(words) > 0 {
+		wordConds := make([]string, len(words))
+		for i, w := range words {
+			wordConds[i] = "instr(sb.search_norm, ?) > 0"
+			args = append(args, w)
+		}
+		conds = append(conds, "("+strings.Join(wordConds, " AND ")+")")
+	}
+	if compact != "" {
+		conds = append(conds, "instr(sb.search_compact, ?) > 0")
+		args = append(args, compact)
+	}
+	return conds, args
+}
+
+func storeBundleMatchPredicate(alias string, q searchnorm.Query, defStore string) (string, []any) {
+	if q.Norm == "" {
+		return "0", nil
+	}
+	p := prefixAlias(alias)
+	conds, args := appendBundleMatchForm(nil, nil, q.Words, q.Compact)
+	if q.Translit != "" && (q.Translit != q.Norm || q.TranslitCompact != q.Compact) {
+		conds, args = appendBundleMatchForm(conds, args, q.TranslitWords, q.TranslitCompact)
+	}
+	if len(conds) == 0 {
+		return "0", nil
+	}
+	sub, subArgs := storeBundleSubquery(alias, "sb2", "sb2.store_id", defStore)
+	pred := "(" + p + "source='store' AND " + p + "bundle!='' AND EXISTS(" +
+		"SELECT 1 FROM store_index_bundles sb" +
+		" WHERE sb.bundle_id=" + p + "bundle AND sb.store_id=COALESCE(" + sub + ",'') AND (" + strings.Join(conds, " OR ") + ")" +
+		"))"
+	return pred, slices.Concat(subArgs, args)
+}
+
+func (d *Db) librarySearchFilter(where string, args []any, query string) (string, []any) {
+	if query == "" {
+		return where, args
+	}
+	ids, ftsArgs := searchIds(packageSearch, query)
+	storePred, storeArgs := storeBundleMatchPredicate("", searchnorm.PrepareQuery(query), d.fallbackStore())
+	if storePred == "0" {
+		return where + " AND id IN (" + ids + ")", append(args, ftsArgs...)
+	}
+	return where + " AND (id IN (" + ids + ") OR " + storePred + ")", slices.Concat(args, ftsArgs, storeArgs)
+}

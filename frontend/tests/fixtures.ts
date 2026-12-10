@@ -83,7 +83,15 @@ export async function fakeApi(
   downloaded = false,
   admin = false,
   purchaseRejected = false,
+  catalogSection: 'appstore' | 'store' | null = 'appstore',
 ) {
+  if (catalogSection !== null) {
+    await page.addInitScript((sec) => {
+      if (localStorage.getItem('appleseum.catalogSection') === null) {
+        localStorage.setItem('appleseum.catalogSection', sec)
+      }
+    }, catalogSection)
+  }
   const apps = catalog.map((app) => ({ ...app, inLibrary: downloaded && app.id === '1001' }))
   let preferences = { language: 'ru', theme: 'dark', revision: 1 }
   let catalogCached = true
@@ -612,6 +620,7 @@ export async function fakeApi(
               homepage: '',
               releaseId: 'r1',
               syncedAt: '2026-10-25T10:00:00Z',
+              draft: false,
               syncing: false,
               error: '',
               appCount: 0,
@@ -623,7 +632,15 @@ export async function fakeApi(
       return
     }
     if (path === '/api/store/catalog') {
-      await route.fulfill({ json: { items: [], total: 0, next: false, previous: false } })
+      await route.fulfill({
+        json: {
+          items: [],
+          total: 0,
+          next: false,
+          previous: false,
+          facets: { countries: [], hasNoCountry: false, categories: [], tags: [] },
+        },
+      })
       return
     }
     if (path === '/api/store/selection') {

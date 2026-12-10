@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { t, errorText } from '../i18n/index.ts'
+import ErrorText from './ErrorText.vue'
 
 defineProps<{
   code?: string
@@ -12,7 +13,7 @@ defineEmits<{ close: [] }>()
 
 <template>
   <div class="message" role="alert">
-    <p v-if="code">{{ errorText(code) }}</p>
+    <p v-if="code"><ErrorText :code="code" /></p>
     <p v-if="message">{{ message }}</p>
     <ul v-if="details?.length">
       <li v-for="(item, index) in details" :key="index">

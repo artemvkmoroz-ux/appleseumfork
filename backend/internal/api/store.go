@@ -8,11 +8,11 @@ import (
 	"appleseum/backend/internal/wire"
 )
 
-func (a *Server) storeSources(_ *http.Request, _ visit) (wire.StoreListResult, error) {
+func (a *Server) storeSources(r *http.Request, _ visit) (wire.StoreListResult, error) {
 	if a.store == nil {
 		return wire.StoreListResult{}, fault.NotFound
 	}
-	return a.store.Stores(), nil
+	return a.store.Stores(r.Context()), nil
 }
 
 func (a *Server) storeCatalog(r *http.Request, v visit) (wire.StoreCatalogPage, error) {
@@ -74,7 +74,7 @@ func (a *Server) storeIcon(w http.ResponseWriter, r *http.Request, _ visit) erro
 	if err != nil {
 		return err
 	}
-	path, err := a.store.IconFile(owner+"/"+repo, r.PathValue("name"))
+	path, err := a.store.IconFile(r.Context(), owner+"/"+repo, r.PathValue("name"))
 	if err != nil {
 		return err
 	}

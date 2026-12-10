@@ -33,6 +33,15 @@ async function expectProductionUntouched(page: Page) {
   ).toEqual(productionKeys)
 }
 
+async function startDemoShare(page: Page, russian = false) {
+  const label = russian ? 'Раздать' : 'Start hosting'
+  await page.getByRole('button', { name: label, exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  const submit = dialog.getByRole('button', { name: label, exact: true })
+  if (await submit.count()) await submit.click()
+}
+
 for (const mobile of [false, true]) {
   test(`prepared screens and isolated preferences work (${mobile ? 'mobile' : 'desktop'})`, async ({
     page,
@@ -95,7 +104,7 @@ for (const width of [390, 1_365]) {
     await page.goto('/downloads?demo')
     const selected = page.getByRole('checkbox', { name: 'Atlas Maps', exact: true })
     await selected.click()
-    await page.getByRole('button', { name: 'Start hosting', exact: true }).click()
+    await startDemoShare(page)
     await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
     await page.getByRole('button', { name: 'Files', exact: true }).click()
     for (const russian of [false, true]) {
@@ -104,11 +113,9 @@ for (const width of [390, 1_365]) {
         await page.getByRole('button', { name: 'Русский', exact: true }).click()
       }
       if (!russian) await selected.click()
-      await page
-        .getByRole('button', { name: russian ? 'Раздать' : 'Start hosting', exact: true })
-        .click()
+      await startDemoShare(page, russian)
       const dialog = page.getByRole('dialog', {
-        name: russian ? 'Раздача уже запущена' : 'Hosting is already active',
+        name: russian ? 'Подготовка к раздаче' : 'Prepare for hosting',
         exact: true,
       })
       await expect(dialog.getByRole('alert')).toContainText(
@@ -118,9 +125,7 @@ for (const width of [390, 1_365]) {
       const box = (await dialog.boundingBox())!
       expect(box.x).toBeGreaterThanOrEqual(0)
       expect(box.x + box.width).toBeLessThanOrEqual(width)
-      await dialog
-        .getByRole('button', { name: russian ? 'Понятно' : 'Got it', exact: true })
-        .click()
+      await dialog.getByRole('button', { name: russian ? 'Отмена' : 'Cancel', exact: true }).click()
       await expect(dialog).toHaveCount(0)
       await expect(selected).toHaveAttribute('aria-checked', 'true')
     }
@@ -142,7 +147,6 @@ for (const width of [375, 1_280]) {
       for (const section of [
         russian ? 'Доступно' : 'Available',
         russian ? 'Загрузки' : 'Downloads',
-        russian ? 'Профиль' : 'Profile',
       ]) {
         await page.getByRole('link', { name: section, exact: true }).click()
         await page.getByRole('button', { name: russian ? 'Ещё' : 'More', exact: true }).click()
@@ -199,7 +203,7 @@ for (const width of [375, 1_280]) {
       for (const [index, name] of ['Atlas Maps', 'Aurora'].entries()) {
         await search.fill(name)
         await page.locator('.downloads-table').getByRole('checkbox', { name, exact: true }).click()
-        await page.getByRole('button', { name: start, exact: true }).click()
+        await startDemoShare(page, russian)
         await expect(page.getByRole('dialog')).toBeVisible()
         await page.getByRole('dialog').getByRole('button', { name: close, exact: true }).click()
         await expect(
@@ -262,12 +266,13 @@ test('a new download opens its progress even when Hosting was selected', async (
   const requests = await isolated(page)
   await page.goto('/downloads?demo')
   await page.getByRole('checkbox', { name: 'Atlas Maps', exact: true }).click()
-  await page.getByRole('button', { name: 'Start hosting', exact: true }).click()
+  await startDemoShare(page)
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
   await expect(
     page.locator('.library-sections').getByRole('button', { name: /^Hosting/ }),
   ).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('link', { name: 'Available', exact: true }).click()
+  await page.getByRole('button', { name: 'App Store', exact: true }).click()
   await page.getByRole('searchbox', { name: 'Search apps', exact: true }).fill('Wave')
   await page.getByRole('checkbox', { name: 'Wave', exact: true }).click()
   await page.getByRole('button', { name: 'Download', exact: true }).click()
@@ -287,8 +292,9 @@ test('downloads show 50 Mbit/s, finish and can be shared; reloading restores eig
   const requests = await isolated(page)
   await page.clock.install()
   await page.goto('/?demo')
+  await page.getByRole('button', { name: 'App Store', exact: true }).click()
   await page.getByRole('searchbox', { name: 'Search apps' }).fill('Wave')
-  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await expect(page.locator('tbody tr:visible')).toHaveCount(1)
   await page.getByRole('checkbox', { name: 'Wave', exact: true }).click()
   await page.getByRole('button', { name: 'Download', exact: true }).click()
   const dialog = page.getByRole('dialog')
@@ -302,7 +308,7 @@ test('downloads show 50 Mbit/s, finish and can be shared; reloading restores eig
   await expect(wave).toContainText('Ready to host')
   await expect(wave.getByRole('progressbar')).toHaveCount(0)
   await wave.getByRole('checkbox', { name: 'Wave', exact: true }).click()
-  await page.getByRole('button', { name: 'Start hosting', exact: true }).click()
+  await startDemoShare(page)
   await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.getByRole('dialog').getByRole('button', { name: /Copy/ })).toBeVisible()
   await expect(page.locator('body')).not.toContainText(/demo|демо/i)
@@ -359,7 +365,10 @@ test('normal mode never loads the mock; module prefetch follows hover and focus 
       })
     },
   )
-  await page.addInitScript(() => localStorage.setItem('appleseum.pageSize.catalog', '10'))
+  await page.addInitScript(() => {
+    localStorage.setItem('appleseum.pageSize.catalog', '10')
+    localStorage.setItem('appleseum.catalogSection', 'appstore')
+  })
   await page.goto('/available')
   await expect(page.locator('tbody tr')).toHaveCount(10)
   expect(scripts.some((path) => /\/demo[-.]/.test(path))).toBe(false)
@@ -384,7 +393,7 @@ for (const width of [390, 1_365]) {
     await page.goto('/downloads?demo')
     const selected = page.getByRole('checkbox', { name: 'Atlas Maps', exact: true })
     await selected.click()
-    await page.getByRole('button', { name: 'Start hosting', exact: true }).click()
+    await startDemoShare(page)
     await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
     await page.waitForFunction(() => !history.state?.modal)
     await page.getByRole('button', { name: 'Files', exact: true }).click()
@@ -422,7 +431,13 @@ for (const width of [390, 1_365]) {
             ? 'Некоторые выбранные файлы используются в раздачах. Сначала остановите эти раздачи.'
             : 'Some selected files are being hosted. Stop those hosting sessions first.',
         )
-        await expect(dialog.getByRole('button')).toHaveCount(2)
+        await expect(
+          dialog.getByRole('button', {
+            name: russian ? 'Остановить раздачи и удалить' : 'Stop hosting and delete',
+            exact: true,
+          }),
+        ).toBeVisible()
+        await expect(dialog.getByRole('button')).toHaveCount(3)
         await expect(dialog).not.toContainText(
           russian ? 'Файлы будут удалены' : 'Files will be deleted',
         )

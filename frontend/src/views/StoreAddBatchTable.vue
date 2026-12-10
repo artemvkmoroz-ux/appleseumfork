@@ -1,29 +1,29 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, useTemplateRef } from 'vue'
+import { matchesSearch, type SearchQuery } from '../api/searchNorm.ts'
+import { sortTagsByWeight } from '../api/storeDomain.ts'
 import { compareIsoTimestamps, compareVersionStrings } from '../api/storeSort.ts'
-import { tagColorClass } from '../api/tagColors.ts'
 import type { Tag } from '../api/types.ts'
-import DataTable from '../components/DataTable.vue'
-import Icon from '../components/Icon.vue'
-import ListMenu from '../components/ListMenu.vue'
-import MenuButton from '../components/MenuButton.vue'
-import Modal from '../components/Modal.vue'
-import TableRow from '../components/TableRow.vue'
-import TableToolbar from '../components/TableToolbar.vue'
-import type { TableColumn } from '../components/table.ts'
-import { useClientPagination } from '../composables/useClientPagination.ts'
-import { usePageSizing } from '../composables/usePageSizing.ts'
+import { bytes, formatCountry, formatVersionBuild, purchaseDate } from '../i18n/format.ts'
+import { localizedText, t } from '../i18n/index.ts'
 import type { BatchIpaItem } from '../composables/useStoreAddBatch.ts'
-import { bytes, purchaseDate } from '../i18n/format.ts'
-import { t } from '../i18n/index.ts'
+import ClientDataTable from '../components/ClientDataTable.vue'
+import Icon from '../components/Icon.vue'
+import MenuButton from '../components/MenuButton.vue'
+import StoreTagList from '../components/StoreTagList.vue'
+import type { TableColumn } from '../components/table.ts'
+import { useStoreAdminContext } from './storeAdminContext.ts'
+import {
+  batchItemStatusClass,
+  batchItemStatusLabel,
+  hasBatchItemWarnings,
+} from './storeAdminHelpers.ts'
 
 const props = defineProps<{
   items: BatchIpaItem[]
   validCount: number
   pendingCount: number
   errorCount: number
-  tags: Tag[]
-  tagById: Map<string, Tag>
   controlsLocked: boolean
 }>()
 
@@ -32,16 +32,15 @@ const emit = defineEmits<{
   'clear-all': []
   inspect: [key: string]
   'pick-tags': [key: string]
+  'pick-meta': [key: string]
 }>()
 
-const batchQuery = ref('')
-const batchSort = ref('added')
-const batchDirection = ref<'asc' | 'desc'>('asc')
-const batchSelected = ref(new Set<string>())
-const batchMenu = ref(false)
-const { limit: batchLimit, choosePageSize: chooseBatchPageSize } = usePageSizing(
-  () => 'storeAddBatch',
-)
+const store = useStoreAdminContext()
+const tableRef = useTemplateRef<{
+  selected: Set<string>
+  clearSelection: () => void
+  closeMenu: () => void
+}>('tableRef')
 
 const batchColumns = computed<TableColumn[]>(() => [
   { key: 'file', label: t.value.storeBatchColFile, class: 'batch-col-file' },
@@ -51,17 +50,22 @@ const batchColumns = computed<TableColumn[]>(() => [
   { key: 'status', label: t.value.storeBatchColStatus, class: 'batch-col-status' },
 ])
 
+const indexByKey = computed(() => {
+  const map = new Map<string, number>()
+  props.items.forEach((item, idx) => map.set(item.key, idx))
+  return map
+})
+
+const hasNonActiveItems = computed(() => props.items.some((item) => item.status !== 'adding'))
+
 function itemTitle(item: BatchIpaItem): string {
   return item.checkResult?.name || item.label
 }
 
 function itemVersionLabel(item: BatchIpaItem): string {
   const res = item.checkResult
-  if (res?.version) {
-    return res.build && res.build !== res.version ? `${res.version} (${res.build})` : res.version
-  }
-  const lib = item.libraryItem
-  return lib?.version || t.value.noValue
+  if (res?.version) return formatVersionBuild(res.version, res.build)
+  return item.libraryItem?.version || t.value.noValue
 }
 
 function itemReleasedAt(item: BatchIpaItem): string {
@@ -71,20 +75,26 @@ function itemReleasedAt(item: BatchIpaItem): string {
 function itemTags(item: BatchIpaItem): Tag[] {
   const out: Tag[] = []
   for (const tid of item.tagIds) {
-    const tag = props.tagById.get(tid)
+    const tag = store.tagById.value.get(tid)
     if (tag) out.push(tag)
   }
-  out.sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0) || a.name.localeCompare(b.name))
-  return out
+  return sortTagsByWeight(out, (tag) => localizedText(tag.name))
 }
 
 function effectiveTagsLabel(item: BatchIpaItem): string {
   const list = itemTags(item)
-  return list.length ? list.map((tag) => tag.name).join(', ') : t.value.storeTagEmptyCell
+  return list.length
+    ? list.map((tag) => localizedText(tag.name)).join(', ')
+    : t.value.storeTagEmptyCell
 }
 
-function hasItemWarnings(item: BatchIpaItem): boolean {
-  return Boolean(item.checkResult?.warnings.length || item.checkResult?.needsRepack)
+function categoryLabels(item: BatchIpaItem): string[] {
+  return item.categoryIds
+    .map((id) => {
+      const cat = store.categoryById.value.get(id)
+      return cat ? localizedText(cat.name) : id
+    })
+    .filter(Boolean)
 }
 
 function isItemInspectable(item: BatchIpaItem): boolean {
@@ -92,171 +102,99 @@ function isItemInspectable(item: BatchIpaItem): boolean {
     item.status === 'invalid' ||
     item.status === 'add_failed' ||
     item.status === 'duplicate_version' ||
-    (item.status === 'valid' && hasItemWarnings(item))
+    (item.status === 'valid' && hasBatchItemWarnings(item))
   )
 }
 
-function itemStatusLabel(item: BatchIpaItem): string {
-  switch (item.status) {
-    case 'queued':
-      return t.value.storeBatchStatusQueued
-    case 'checking':
-      return item.progress?.stage === 'transferring' && item.progress.percent !== undefined
-        ? `${t.value.storeBatchStatusChecking} ${item.progress.percent}%`
-        : t.value.storeBatchStatusChecking
-    case 'valid':
-      return hasItemWarnings(item) ? t.value.storeBatchStatusWarning : t.value.storeBatchStatusReady
-    case 'duplicate_version':
-      return t.value.storeBatchStatusDuplicate
-    case 'invalid':
-    case 'add_failed':
-      return t.value.storeBatchStatusError
-    case 'adding':
-      return item.progress?.percent !== undefined
-        ? `${t.value.storeBatchStatusAdding} ${item.progress.percent}%`
-        : t.value.storeBatchStatusAdding
-    case 'added':
-      return t.value.storeBatchStatusAdded
-  }
-}
-
-function itemStatusClass(item: BatchIpaItem): string {
-  switch (item.status) {
-    case 'valid':
-      return hasItemWarnings(item) ? 'warning' : 'status-ok'
-    case 'added':
-      return 'status-ok'
-    case 'duplicate_version':
-      return 'warning'
-    case 'invalid':
-    case 'add_failed':
-      return 'status-bad'
-    default:
-      return ''
-  }
-}
-
-const filteredBatch = computed(() => {
-  const needle = batchQuery.value.trim().toLowerCase()
-  if (!needle) return props.items
-  return props.items.filter((item) =>
+function filterBatch(item: BatchIpaItem, q: SearchQuery): boolean {
+  const productName = item.productId
+    ? (store.productById.value.get(item.productId)?.name ?? '')
+    : ''
+  const countryLabel = item.country ? formatCountry(item.country) : ''
+  return matchesSearch(
     [
       item.label,
-      item.checkResult?.name ?? '',
-      item.checkResult?.bundleId ?? '',
-      item.checkResult?.version ?? '',
+      item.checkResult?.name,
+      item.checkResult?.bundleId,
+      item.checkResult?.version,
+      productName,
+      item.country,
+      countryLabel,
+      ...categoryLabels(item),
       effectiveTagsLabel(item),
-      itemStatusLabel(item),
-    ]
-      .join(' ')
-      .toLowerCase()
-      .includes(needle),
+      batchItemStatusLabel(item, true),
+    ],
+    q,
   )
-})
+}
 
-const sortedBatch = computed(() => {
-  if (batchSort.value === 'added') {
-    return batchDirection.value === 'asc' ? filteredBatch.value : [...filteredBatch.value].reverse()
+function sortBatch(a: BatchIpaItem, b: BatchIpaItem, sortKey: string, dir: 1 | -1): number {
+  if (sortKey === 'added') {
+    return ((indexByKey.value.get(a.key) ?? 0) - (indexByKey.value.get(b.key) ?? 0)) * dir
   }
-  const dir = batchDirection.value === 'asc' ? 1 : -1
-  return [...filteredBatch.value].sort((a, b) => {
-    if (batchSort.value === 'version') {
-      return (
-        compareIsoTimestamps(itemReleasedAt(a), itemReleasedAt(b), dir) ||
-        compareVersionStrings(itemVersionLabel(a), itemVersionLabel(b)) * dir ||
-        a.key.localeCompare(b.key) * dir
-      )
-    }
-    let cmp = 0
-    if (batchSort.value === 'tags') cmp = effectiveTagsLabel(a).localeCompare(effectiveTagsLabel(b))
-    else if (batchSort.value === 'size') cmp = a.size - b.size
-    else if (batchSort.value === 'status')
-      cmp = itemStatusLabel(a).localeCompare(itemStatusLabel(b))
-    else cmp = itemTitle(a).localeCompare(itemTitle(b))
-    return (cmp || a.key.localeCompare(b.key)) * dir
-  })
-})
-
-const pager = useClientPagination(() => sortedBatch.value, {
-  pageSize: batchLimit,
-  choosePageSize: chooseBatchPageSize,
-})
-
-const removableBatchSelected = computed(() =>
-  props.items.filter(
-    (item) =>
-      batchSelected.value.has(item.key) && item.status !== 'checking' && item.status !== 'adding',
-  ),
-)
-
-const allFilteredBatchSelected = computed(
-  () =>
-    filteredBatch.value.length > 0 &&
-    filteredBatch.value.every((item) => batchSelected.value.has(item.key)),
-)
-const someFilteredBatchSelected = computed(
-  () =>
-    filteredBatch.value.some((item) => batchSelected.value.has(item.key)) &&
-    !allFilteredBatchSelected.value,
-)
-
-watch(
-  () => props.items,
-  (list) => {
-    const keys = new Set(list.map((item) => item.key))
-    const nextSel = new Set([...batchSelected.value].filter((key) => keys.has(key)))
-    if (nextSel.size !== batchSelected.value.size) batchSelected.value = nextSel
-  },
-  { deep: false },
-)
-
-function changeBatchSort(key: string) {
-  batchDirection.value = batchSort.value === key && batchDirection.value === 'asc' ? 'desc' : 'asc'
-  batchSort.value = key
-  pager.pageIndex.value = 0
+  if (sortKey === 'version') {
+    return (
+      compareIsoTimestamps(itemReleasedAt(a), itemReleasedAt(b), dir) ||
+      compareVersionStrings(itemVersionLabel(a), itemVersionLabel(b)) * dir ||
+      a.key.localeCompare(b.key) * dir
+    )
+  }
+  let cmp = 0
+  if (sortKey === 'tags') cmp = effectiveTagsLabel(a).localeCompare(effectiveTagsLabel(b))
+  else if (sortKey === 'size') cmp = a.size - b.size
+  else if (sortKey === 'status') {
+    cmp = batchItemStatusLabel(a, true).localeCompare(batchItemStatusLabel(b, true))
+  } else cmp = itemTitle(a).localeCompare(itemTitle(b))
+  return (cmp || a.key.localeCompare(b.key)) * dir
 }
 
-function toggleBatchRow(key: string) {
-  const next = new Set(batchSelected.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  batchSelected.value = next
+function removableFrom(selected: Set<string>): BatchIpaItem[] {
+  return props.items.filter(
+    (item) => selected.has(item.key) && item.status !== 'checking' && item.status !== 'adding',
+  )
 }
 
-function selectAllBatch() {
-  const next = new Set(batchSelected.value)
-  for (const item of filteredBatch.value) next.add(item.key)
-  batchSelected.value = next
-  batchMenu.value = false
-}
-
-function clearBatchSelection() {
-  batchSelected.value = new Set()
-  batchMenu.value = false
-}
-
-function toggleAllBatch() {
-  if (props.controlsLocked) return
-  if (batchSelected.value.size > 0) clearBatchSelection()
-  else selectAllBatch()
-}
-
-function removeSelectedBatch() {
-  const keys = removableBatchSelected.value.map((item) => item.key)
+function removeSelectedBatch(selected: Set<string>) {
+  const keys = removableFrom(selected).map((item) => item.key)
   if (!keys.length) return
   emit('remove-items', keys)
-  batchSelected.value = new Set()
-  batchMenu.value = false
+  tableRef.value?.clearSelection()
+  tableRef.value?.closeMenu()
 }
 
 function clearAllBatch() {
+  if (props.controlsLocked || !hasNonActiveItems.value) return
   emit('clear-all')
-  batchSelected.value = new Set()
-  batchMenu.value = false
+  tableRef.value?.clearSelection()
+  tableRef.value?.closeMenu()
+}
+
+function isItemBusy(item: BatchIpaItem): boolean {
+  return (
+    item.status === 'queued' ||
+    item.status === 'checking' ||
+    item.status === 'adding' ||
+    item.status === 'added'
+  )
 }
 
 function canPickTags(item: BatchIpaItem): boolean {
-  return !props.controlsLocked && item.status !== 'added' && props.tags.length > 0
+  return !props.controlsLocked && !isItemBusy(item) && store.tags.value.length > 0
+}
+
+function canEditMeta(item: BatchIpaItem): boolean {
+  return !props.controlsLocked && !isItemBusy(item)
+}
+
+function itemMetaSummary(item: BatchIpaItem): string {
+  const parts: string[] = []
+  if (item.productId) {
+    parts.push(store.productById.value.get(item.productId)?.name ?? item.productId)
+  }
+  if (item.country) parts.push(formatCountry(item.country))
+  const cats = categoryLabels(item)
+  if (cats.length) parts.push(cats.join(', '))
+  return parts.join('; ')
 }
 </script>
 
@@ -268,64 +206,45 @@ function canPickTags(item: BatchIpaItem): boolean {
       </span>
     </div>
 
-    <DataTable
+    <ClientDataTable
+      ref="tableRef"
+      :items="items"
+      :get-id="(item) => item.key"
+      :get-row-label="itemTitle"
       :columns="batchColumns"
-      :sort="batchSort"
-      :direction="batchDirection"
+      page-size-key="storeAddBatch"
+      :search-label="t.storeBatchSearch"
+      :empty-text="t.storeBatchEmpty"
+      :empty-search-text="t.emptySearch"
+      :filter="filterBatch"
+      :sort-by="sortBatch"
+      default-sort="added"
+      default-direction="asc"
       dense
       scrollable
-      page-size-mode="fixed"
-      :selection="{
-        checked: allFilteredBatchSelected,
-        partial: someFilteredBatchSelected,
-        disabled: controlsLocked,
-      }"
-      :pagination="pager.pagination(controlsLocked)"
-      :empty="!sortedBatch.length"
-      :empty-text="batchQuery.trim() ? t.emptySearch : t.storeBatchEmpty"
-      @sort="changeBatchSort"
-      @toggle-all="toggleAllBatch"
-      @page-size="pager.choosePageSize"
-      @navigate="pager.navigate"
+      :disabled="controlsLocked"
     >
-      <template #toolbar>
-        <TableToolbar
-          v-model:query="batchQuery"
-          :search-label="t.storeBatchSearch"
-          menu
-          mobile-menu
-          @menu="batchMenu = true"
+      <template #toolbar="{ selected }">
+        <button
+          type="button"
+          class="desktop-only danger"
+          :disabled="controlsLocked || !removableFrom(selected).length"
+          @click="removeSelectedBatch(selected)"
         >
-          <button
-            type="button"
-            class="desktop-only danger"
-            :disabled="controlsLocked || !removableBatchSelected.length"
-            @click="removeSelectedBatch"
-          >
-            <Icon name="trash" :size="18" />
-            <span>{{ t.storeBatchRemove(removableBatchSelected.length) }}</span>
-          </button>
-          <button
-            type="button"
-            class="desktop-only"
-            :disabled="controlsLocked || !items.length"
-            @click="clearAllBatch"
-          >
-            <span>{{ t.storeBatchClear }}</span>
-          </button>
-        </TableToolbar>
+          <Icon name="trash" :size="18" />
+          <span>{{ t.storeBatchRemove(removableFrom(selected).length) }}</span>
+        </button>
+        <button
+          type="button"
+          class="desktop-only"
+          :disabled="controlsLocked || !hasNonActiveItems"
+          @click="clearAllBatch"
+        >
+          <span>{{ t.storeBatchClear }}</span>
+        </button>
       </template>
 
-      <TableRow
-        v-for="item in pager.pagedItems.value"
-        :key="item.key"
-        selection
-        selectable
-        :selected="batchSelected.has(item.key)"
-        :disabled="controlsLocked"
-        :label="itemTitle(item)"
-        @toggle="toggleBatchRow(item.key)"
-      >
+      <template #row="{ item }">
         <td class="app-cell batch-col-file">
           <div class="batch-file-stack">
             <strong>{{ itemTitle(item) }}</strong>
@@ -338,15 +257,26 @@ function canPickTags(item: BatchIpaItem): boolean {
             >
               {{ item.label }}
             </span>
+            <button
+              type="button"
+              class="batch-tags-button"
+              :disabled="!canEditMeta(item)"
+              @click.stop="emit('pick-meta', item.key)"
+            >
+              <span v-if="itemMetaSummary(item)" class="app-meta">
+                {{ itemMetaSummary(item) }}
+              </span>
+              <span v-else class="app-meta">{{ t.storeEditBundle }}</span>
+            </button>
             <span class="mobile-only app-meta">
               {{
                 [
-                  itemVersionLabel(item),
                   itemReleasedAt(item) ? purchaseDate(itemReleasedAt(item)) : '',
+                  itemVersionLabel(item),
                   bytes(item.size),
                 ]
                   .filter(Boolean)
-                  .join(' · ')
+                  .join('; ')
               }}
             </span>
             <div class="mobile-only batch-mobile-badges">
@@ -354,7 +284,7 @@ function canPickTags(item: BatchIpaItem): boolean {
                 v-if="isItemInspectable(item)"
                 type="button"
                 class="badge batch-status-badge batch-status-button"
-                :class="itemStatusClass(item)"
+                :class="batchItemStatusClass(item)"
                 @click.stop="emit('inspect', item.key)"
               >
                 <Icon
@@ -365,14 +295,14 @@ function canPickTags(item: BatchIpaItem): boolean {
                   "
                   :size="14"
                 />
-                <span>{{ itemStatusLabel(item) }}</span>
+                <span>{{ batchItemStatusLabel(item, true) }}</span>
               </button>
-              <span v-else class="badge batch-status-badge" :class="itemStatusClass(item)">
+              <span v-else class="badge batch-status-badge" :class="batchItemStatusClass(item)">
                 <span
                   v-if="item.status === 'checking' || item.status === 'adding'"
                   class="spinner mini-spinner"
                 ></span>
-                <span>{{ itemStatusLabel(item) }}</span>
+                <span>{{ batchItemStatusLabel(item, true) }}</span>
               </span>
               <button
                 type="button"
@@ -380,16 +310,7 @@ function canPickTags(item: BatchIpaItem): boolean {
                 :disabled="!canPickTags(item)"
                 @click.stop="emit('pick-tags', item.key)"
               >
-                <span v-if="itemTags(item).length" class="store-tag-list">
-                  <span
-                    v-for="tag in itemTags(item)"
-                    :key="tag.id"
-                    class="badge store-tag-badge"
-                    :class="tagColorClass(tag.color)"
-                  >
-                    {{ tag.name }}
-                  </span>
-                </span>
+                <StoreTagList v-if="itemTags(item).length" :tags="itemTags(item)" />
                 <span v-else class="badge">{{ t.storeTagEmptyCell }}</span>
               </button>
             </div>
@@ -397,9 +318,13 @@ function canPickTags(item: BatchIpaItem): boolean {
         </td>
         <td class="detail-cell batch-col-version">
           <div class="version-stack">
-            <span>{{ itemVersionLabel(item) }}</span>
+            <span class="version-primary">
+              {{
+                itemReleasedAt(item) ? purchaseDate(itemReleasedAt(item)) : itemVersionLabel(item)
+              }}
+            </span>
             <span v-if="itemReleasedAt(item)" class="app-meta">
-              {{ purchaseDate(itemReleasedAt(item)) }}
+              {{ itemVersionLabel(item) }}
             </span>
           </div>
         </td>
@@ -410,16 +335,7 @@ function canPickTags(item: BatchIpaItem): boolean {
             :disabled="!canPickTags(item)"
             @click.stop="emit('pick-tags', item.key)"
           >
-            <span v-if="itemTags(item).length" class="store-tag-list">
-              <span
-                v-for="tag in itemTags(item)"
-                :key="tag.id"
-                class="badge store-tag-badge"
-                :class="tagColorClass(tag.color)"
-              >
-                {{ tag.name }}
-              </span>
-            </span>
+            <StoreTagList v-if="itemTags(item).length" :tags="itemTags(item)" />
             <span v-else class="badge">{{ t.storeTagEmptyCell }}</span>
           </button>
         </td>
@@ -429,7 +345,7 @@ function canPickTags(item: BatchIpaItem): boolean {
             v-if="isItemInspectable(item)"
             type="button"
             class="badge batch-status-badge batch-status-button"
-            :class="itemStatusClass(item)"
+            :class="batchItemStatusClass(item)"
             @click.stop="emit('inspect', item.key)"
           >
             <Icon
@@ -440,51 +356,37 @@ function canPickTags(item: BatchIpaItem): boolean {
               "
               :size="14"
             />
-            <span>{{ itemStatusLabel(item) }}</span>
+            <span>{{ batchItemStatusLabel(item, true) }}</span>
           </button>
-          <span v-else class="badge batch-status-badge" :class="itemStatusClass(item)">
+          <span v-else class="badge batch-status-badge" :class="batchItemStatusClass(item)">
             <span
               v-if="item.status === 'checking' || item.status === 'adding'"
               class="spinner mini-spinner"
             ></span>
-            <span>{{ itemStatusLabel(item) }}</span>
+            <span>{{ batchItemStatusLabel(item, true) }}</span>
           </span>
         </td>
-      </TableRow>
-    </DataTable>
+      </template>
 
-    <Modal v-if="batchMenu" :title="t.more" @close="batchMenu = false">
-      <ListMenu
-        :columns="batchColumns"
-        :sort="batchSort"
-        :direction="batchDirection"
-        error=""
-        :busy="controlsLocked"
-        :searching="!!batchQuery.trim()"
-        :rows="sortedBatch.length"
-        :selected="batchSelected.size"
-        @sort="changeBatchSort"
-        @select-all="selectAllBatch"
-        @clear="clearBatchSelection"
-      >
+      <template #menu="{ selected }">
         <MenuButton
           icon="trash"
           class="danger mobile-only"
-          :disabled="controlsLocked || !removableBatchSelected.length"
-          @click="removeSelectedBatch"
+          :disabled="controlsLocked || !removableFrom(selected).length"
+          @click="removeSelectedBatch(selected)"
         >
-          {{ t.storeBatchRemove(removableBatchSelected.length) }}
+          {{ t.storeBatchRemove(removableFrom(selected).length) }}
         </MenuButton>
         <MenuButton
           icon="close"
           class="mobile-only"
-          :disabled="controlsLocked || !items.length"
+          :disabled="controlsLocked || !hasNonActiveItems"
           @click="clearAllBatch"
         >
           {{ t.storeBatchClear }}
         </MenuButton>
-      </ListMenu>
-    </Modal>
+      </template>
+    </ClientDataTable>
   </section>
 </template>
 
@@ -507,8 +409,8 @@ function canPickTags(item: BatchIpaItem): boolean {
 .batch-queue :deep(td) {
   vertical-align: middle;
 }
-.batch-queue :deep(th.batch-col-file) {
-  width: 34%;
+.batch-queue :deep(th:nth-child(2)) {
+  width: auto;
 }
 .batch-queue :deep(th.batch-col-version) {
   width: 19%;
@@ -531,8 +433,11 @@ function canPickTags(item: BatchIpaItem): boolean {
   min-width: 0;
   gap: 2px;
 }
-.mono {
-  font-family: ui-monospace, monospace;
+.version-primary {
+  color: var(--text);
+  font-weight: var(--medium);
+  font-size: var(--xs);
+  font-variant-numeric: tabular-nums;
 }
 .batch-status-badge {
   display: inline-flex;
@@ -571,14 +476,6 @@ function canPickTags(item: BatchIpaItem): boolean {
 }
 .batch-tags-button:not(:disabled):hover {
   border-color: var(--accent);
-}
-.status-ok {
-  background: var(--success-bg);
-  color: var(--success);
-}
-.status-bad {
-  background: var(--danger-bg);
-  color: var(--danger);
 }
 .warning {
   background: var(--warning-bg);

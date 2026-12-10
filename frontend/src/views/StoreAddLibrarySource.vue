@@ -103,6 +103,10 @@ async function loadLibrary() {
   }
 }
 
+watch([libraryQuery, librarySort, libraryDirection], () => {
+  pager.pageIndex.value = 0
+})
+
 watch(libraryQuery, () => {
   clearDebounce()
   debounceTimer = setTimeout(() => {
@@ -122,7 +126,6 @@ onUnmounted(() => {
 })
 
 function changeLibrarySort(key: string) {
-  if (key === '_pick') return
   libraryDirection.value =
     librarySort.value === key && libraryDirection.value === 'asc' ? 'desc' : 'asc'
   librarySort.value = key
@@ -157,8 +160,10 @@ function changeLibrarySort(key: string) {
         >
           <button
             type="button"
-            class="desktop-only"
+            class="desktop-only icon-button"
             :disabled="loadingLibrary || controlsLocked"
+            :aria-label="t.refresh"
+            :title="t.refresh"
             @click="loadLibrary"
           >
             <Icon name="refresh" :size="18" />
@@ -182,21 +187,23 @@ function changeLibrarySort(key: string) {
             <span class="mobile-only app-meta">
               {{
                 [
-                  item.version,
                   item.releasedAt ? purchaseDate(item.releasedAt) : '',
+                  item.version,
                   bytes(item.size),
                   item.createdAt ? date(item.createdAt) : '',
                 ]
                   .filter(Boolean)
-                  .join(' · ')
+                  .join('; ')
               }}
             </span>
           </div>
         </AppCell>
         <td class="detail-cell lib-col-version">
           <div class="version-stack">
-            <span>{{ item.version }}</span>
-            <span v-if="item.releasedAt" class="app-meta">{{ purchaseDate(item.releasedAt) }}</span>
+            <span class="version-primary">
+              {{ item.releasedAt ? purchaseDate(item.releasedAt) : item.version }}
+            </span>
+            <span v-if="item.releasedAt" class="app-meta">{{ item.version }}</span>
           </div>
         </td>
         <td class="detail-cell lib-col-size">{{ bytes(item.size) }}</td>
@@ -240,8 +247,8 @@ function changeLibrarySort(key: string) {
   flex-direction: column;
   gap: var(--s3);
 }
-.source-pane :deep(th.lib-col-app) {
-  width: 36%;
+.source-pane :deep(th:nth-child(2)) {
+  width: auto;
 }
 .source-pane :deep(th.lib-col-version) {
   width: 22%;
@@ -255,9 +262,6 @@ function changeLibrarySort(key: string) {
 .source-pane :deep(td) {
   vertical-align: middle;
 }
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
 .lib-title-stack,
 .version-stack {
   display: flex;
@@ -266,6 +270,12 @@ function changeLibrarySort(key: string) {
   text-align: left;
   min-width: 0;
   gap: 2px;
+}
+.version-primary {
+  color: var(--text);
+  font-weight: var(--medium);
+  font-size: var(--xs);
+  font-variant-numeric: tabular-nums;
 }
 @media (max-width: 600px) {
   .lib-col-version,

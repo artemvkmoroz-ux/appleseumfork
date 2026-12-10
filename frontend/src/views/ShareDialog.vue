@@ -2,16 +2,23 @@
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useTimeoutFn } from '@vueuse/core'
 import { request } from '../api/http.ts'
-import type { InstallationStage, Share } from '../api/types.ts'
+import type { InstallationStage, Share, ShareItem } from '../api/types.ts'
 import { useAlive } from '../composables/lifetime.ts'
+import { useClientPagination } from '../composables/useClientPagination.ts'
 import { useInstallation } from '../composables/useInstallation.ts'
+import { usePageSizing } from '../composables/usePageSizing.ts'
+import { formatVersion, purchaseDate } from '../i18n/format.ts'
 import { errorText, t } from '../i18n/index.ts'
 import { copyText } from '../platform/browser.ts'
 import { ios, iosSafari } from '../platform/device.ts'
 import { installationLink, installationTrace } from '../platform/installation.ts'
+import AppArtwork from '../components/AppArtwork.vue'
+import DataTable from '../components/DataTable.vue'
 import Icon from '../components/Icon.vue'
 import Modal from '../components/Modal.vue'
 import MessageContent from '../components/MessageContent.vue'
+import TableRow from '../components/TableRow.vue'
+import type { TableColumn } from '../components/table.ts'
 
 const copiedNoticeMs = 5_000
 
@@ -66,6 +73,39 @@ watch(
 
 const canInstall = iosSafari(navigator.userAgent, navigator.maxTouchPoints)
 const canShowQr = !ios(navigator.userAgent, navigator.maxTouchPoints)
+const shareItems = computed<ShareItem[]>(() => props.share.items ?? [])
+const hasMimicry = computed(() => shareItems.value.some((item) => Boolean(item.productId)))
+const { limit: shareListLimit, choosePageSize: chooseShareListPageSize } = usePageSizing(
+  () => 'versions',
+)
+const shareListPager = useClientPagination(() => shareItems.value, {
+  pageSize: shareListLimit,
+  choosePageSize: chooseShareListPageSize,
+})
+const shareListColumns = computed<TableColumn[]>(() => [
+  {
+    key: 'name',
+    label: t.value.shareMimicryListTitle,
+    class: 'share-list-col-name',
+    sortable: false,
+  },
+])
+watch(
+  () => props.share.id,
+  () => {
+    shareListPager.pageIndex.value = 0
+  },
+)
+function shareRowIcon(item: ShareItem): string {
+  return item.productId ? item.bundleIcon : item.icon
+}
+function shareRowMimic(item: ShareItem): string {
+  return item.productId && item.bundleName && item.bundleName !== item.name ? item.bundleName : ''
+}
+function shareRowMeta(item: ShareItem): string {
+  const ver = formatVersion(item.version, item.minimumOs, '')
+  return [item.releasedAt ? purchaseDate(item.releasedAt) : '', ver].filter(Boolean).join('; ')
+}
 const linkTrace = installationTrace()
 const qrState = ref<'loading' | 'ready' | 'unavailable'>(canShowQr ? 'loading' : 'unavailable')
 const qrSrc = ref('')
@@ -193,6 +233,50 @@ async function copy() {
           <span aria-live="polite">{{ copied ? t.copied : t.copy }}</span>
         </button>
       </div>
+      <div v-if="shareItems.length > 0" class="share-apps-section">
+        <div class="share-apps-table-host">
+          <DataTable
+            :columns="shareListColumns"
+            dense
+            scrollable
+            wrapper-class="share-apps-table-wrap"
+            :aria-label="t.shareMimicryListTitle"
+            :empty="!shareItems.length"
+            :empty-text="t.noValue"
+            :pagination="
+              shareItems.length > 1
+                ? { ...shareListPager.pagination(false), pending: '' }
+                : undefined
+            "
+            @page-size="shareListPager.choosePageSize"
+            @navigate="shareListPager.navigate"
+          >
+            <TableRow
+              v-for="item in shareListPager.pagedItems.value"
+              :key="item.id"
+              :label="item.name"
+            >
+              <td class="share-list-col-name">
+                <div class="share-bundle-row">
+                  <AppArtwork :src="shareRowIcon(item)" class="share-bundle-icon" />
+                  <div class="share-bundle-info">
+                    <div class="share-row-title">
+                      <strong>{{ item.name }}</strong>
+                      <span v-if="shareRowMimic(item)" class="share-row-mimic">
+                        → {{ shareRowMimic(item) }}
+                      </span>
+                    </div>
+                    <small v-if="shareRowMeta(item)" class="muted tabular">
+                      {{ shareRowMeta(item) }}
+                    </small>
+                  </div>
+                </div>
+              </td>
+            </TableRow>
+          </DataTable>
+        </div>
+        <p v-if="hasMimicry" class="muted share-product-note">{{ t.storeProductMimicryNote }}</p>
+      </div>
     </template>
   </Modal>
 </template>
@@ -201,27 +285,89 @@ async function copy() {
 .share-target-banner {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: var(--s2) var(--s3);
+  gap: 1px;
+  padding: 6px 10px;
   margin-bottom: var(--s3);
   border-radius: var(--r2);
-  background: var(--soft);
-  border: 1px solid var(--subtle-line);
+  background: color-mix(in srgb, var(--selected) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .share-target-label {
-  font-size: var(--xs);
-  color: var(--muted);
+  font-size: 11px;
+  color: var(--accent);
 }
 .share-target-value {
-  font-size: var(--sm);
+  font-size: var(--xs);
   font-weight: var(--medium);
   color: var(--text);
   overflow-wrap: anywhere;
 }
+.share-bundle-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.share-bundle-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.share-bundle-icon :deep(svg) {
+  width: 15px;
+  height: 15px;
+}
+.share-bundle-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--sm);
+}
+.share-row-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s1);
+}
+.share-bundle-info strong {
+  font-weight: var(--medium);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.share-row-mimic {
+  font-size: var(--xs);
+  color: var(--muted);
+  font-weight: var(--normal);
+  overflow-wrap: anywhere;
+}
+.share-product-note {
+  margin: 0;
+  font-size: var(--xs);
+  line-height: 1.45;
+}
+.share-apps-section {
+  display: grid;
+  gap: var(--s2);
+  margin-top: var(--s3);
+  min-width: 0;
+}
+.share-apps-table-host {
+  min-width: 0;
+}
+.share-apps-table-host :deep(.share-apps-table-wrap) {
+  overflow: auto;
+  max-height: min(40vh, 260px);
+}
+.share-apps-table-host :deep(th.share-list-col-name) {
+  width: auto;
+}
+.share-apps-table-host :deep(.page-size) {
+  flex-wrap: wrap;
+}
 .share-qr-box {
   width: 216px;
   height: 216px;
-  margin: var(--s4) auto;
+  margin: var(--s3) auto;
   padding: var(--s2);
   border-radius: var(--r2);
   background: #ffffff;
@@ -256,5 +402,11 @@ async function copy() {
 .installation-status-danger {
   color: var(--danger);
   background: var(--danger-bg);
+}
+@media (max-width: 600px) {
+  .share-apps-table-host :deep(tbody tr) {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--s2) var(--s3);
+  }
 }
 </style>

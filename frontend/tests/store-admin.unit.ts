@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { effectScope, ref, watch } from 'vue'
 import {
-  type App,
+  type Bundle,
   type StoreCheckResult,
   type StoreList,
   type StoreOverview,
@@ -44,6 +44,7 @@ test('all store_* error codes map to localized messages in ru and en', () => {
     'store_no_draft',
     'store_sync_conflict',
     'store_local_changes',
+    'store_unsupported_version',
   ]
   const previous = language.value
   try {
@@ -90,19 +91,27 @@ test('useStoreAdmin orchestrates repo management, tokens, IPA checks, tags, app 
     pendingUploads: 0,
     draftReleaseId: '',
     draftTag: '',
+    draftUrl: '',
     latestTag: '2026-12-03-001',
+    latestUrl: '',
     syncedAt: '2026-12-03T12:00:00Z',
     releaseNotes: '',
     diff: {
       added: [],
       removed: [],
+      categoriesAdded: [],
+      categoriesUpdated: [],
+      categoriesRemoved: [],
       tagsAdded: [],
       tagsUpdated: [],
       tagsRemoved: [],
-      appsUpdated: [],
+      productsAdded: [],
+      productsUpdated: [],
+      productsRemoved: [],
+      bundlesUpdated: [],
     },
     index: {
-      version: 1,
+      version: 2,
       store: {
         id: 'hyperion-cs/appleseum-store',
         name: 'Appleseum Store',
@@ -111,18 +120,23 @@ test('useStoreAdmin orchestrates repo management, tokens, IPA checks, tags, app 
         filesUrl: 'https://github.com/hyperion-cs/appleseum-store/releases/download',
       },
       releaseId: '2026-12-03-001',
-      icons: null,
+      iconsSha256: '',
+      categories: [],
       tags: [],
-      apps: [
+      products: [],
+      bundles: [
         {
-          bundleId: 'com.example.app',
-          appId: 123_456,
+          id: 'com.example.app',
+          productId: '',
+          appStoreId: 123_456,
           name: 'Example App',
-          artistName: 'Example Inc',
-          artistId: 0,
-          icon: '0123456789abcdef.png',
-          tags: [],
           aliases: [],
+          developerName: 'Example Inc',
+          developerId: 0,
+          icon: '0123456789abcdef.png',
+          country: '',
+          categories: [],
+          tags: [],
           versions: [
             {
               version: '1.0.0',
@@ -217,6 +231,91 @@ test('useStoreAdmin orchestrates repo management, tokens, IPA checks, tags, app 
     ) {
       return Response.json(currentOverview)
     }
+    if (method === 'POST' && path === '/api/store-admin/stores/hyperion-cs/appleseum-store/icons') {
+      return Response.json({ icon: 'new-icon.png' })
+    }
+    if (
+      method === 'POST' &&
+      path === '/api/store-admin/stores/hyperion-cs/appleseum-store/categories'
+    ) {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as {
+        id: string
+        name: string
+        aliases: string[]
+      }
+      currentOverview = {
+        ...currentOverview,
+        index: {
+          ...currentOverview.index!,
+          categories: [{ id: payload.id, name: payload.name, aliases: payload.aliases }],
+        },
+      }
+      return Response.json(currentOverview)
+    }
+    if (
+      method === 'DELETE' &&
+      path === '/api/store-admin/stores/hyperion-cs/appleseum-store/categories/finance'
+    ) {
+      currentOverview = {
+        ...currentOverview,
+        index: {
+          ...currentOverview.index!,
+          categories: [],
+        },
+      }
+      return Response.json(currentOverview)
+    }
+    if (
+      method === 'POST' &&
+      path === '/api/store-admin/stores/hyperion-cs/appleseum-store/products'
+    ) {
+      const pid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const payload = JSON.parse(String(init?.body ?? '{}')) as {
+        name: string
+        aliases: string[]
+        icon: string
+        country: string
+        categories: string[]
+        tags: string[]
+        bundles: string[]
+      }
+      currentOverview = {
+        ...currentOverview,
+        index: {
+          ...currentOverview.index!,
+          products: [
+            {
+              id: pid,
+              name: payload.name,
+              aliases: payload.aliases,
+              icon: payload.icon,
+              country: payload.country,
+              categories: payload.categories,
+              tags: payload.tags,
+            },
+          ],
+          bundles: currentOverview.index!.bundles.map((b) =>
+            payload.bundles.includes(b.id) ? { ...b, productId: pid } : b,
+          ),
+        },
+      }
+      return Response.json(currentOverview)
+    }
+    if (
+      method === 'DELETE' &&
+      path ===
+        '/api/store-admin/stores/hyperion-cs/appleseum-store/products/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    ) {
+      currentOverview = {
+        ...currentOverview,
+        index: {
+          ...currentOverview.index!,
+          products: [],
+          bundles: currentOverview.index!.bundles.map((b) => ({ ...b, productId: '' })),
+        },
+      }
+      return Response.json(currentOverview)
+    }
     if (method === 'POST' && path === '/api/store-admin/stores/hyperion-cs/appleseum-store/tags') {
       const tagId = '11111111-1111-4111-8111-111111111111'
       currentOverview = {
@@ -232,8 +331,9 @@ test('useStoreAdmin orchestrates repo management, tokens, IPA checks, tags, app 
               aliases: ['Example'],
             },
           ],
-          apps: currentOverview.index!.apps.map((app) =>
-            app.bundleId === 'com.example.app' ? { ...app, tags: [tagId] } : app,
+          products: currentOverview.index!.products.map((p) => ({ ...p, tags: [tagId] })),
+          bundles: currentOverview.index!.bundles.map((b) =>
+            b.id === 'com.example.app' ? { ...b, tags: [tagId] } : b,
           ),
         },
       }
@@ -241,10 +341,13 @@ test('useStoreAdmin orchestrates repo management, tokens, IPA checks, tags, app 
     }
     if (
       method === 'PUT' &&
-      path === '/api/store-admin/stores/hyperion-cs/appleseum-store/apps/com.example.app'
+      path === '/api/store-admin/stores/hyperion-cs/appleseum-store/bundles/com.example.app'
     ) {
       const payload = JSON.parse(String(init?.body ?? '{}')) as {
+        productId: string
         name?: string
+        country: string
+        categories: string[]
         tags: string[]
         aliases: string[]
       }
@@ -252,15 +355,18 @@ test('useStoreAdmin orchestrates repo management, tokens, IPA checks, tags, app 
         ...currentOverview,
         index: {
           ...currentOverview.index!,
-          apps: currentOverview.index!.apps.map((app) =>
-            app.bundleId === 'com.example.app'
+          bundles: currentOverview.index!.bundles.map((b) =>
+            b.id === 'com.example.app'
               ? {
-                  ...app,
-                  name: payload.name || app.name,
+                  ...b,
+                  productId: payload.productId,
+                  name: payload.name || b.name,
+                  country: payload.country,
+                  categories: payload.categories,
                   tags: payload.tags,
                   aliases: payload.aliases,
                 }
-              : app,
+              : b,
           ),
         },
       }
@@ -276,7 +382,8 @@ test('useStoreAdmin orchestrates repo management, tokens, IPA checks, tags, app 
         index: {
           ...currentOverview.index!,
           tags: [],
-          apps: currentOverview.index!.apps.map((app) => ({ ...app, tags: [] })),
+          products: currentOverview.index!.products.map((p) => ({ ...p, tags: [] })),
+          bundles: currentOverview.index!.bundles.map((b) => ({ ...b, tags: [] })),
         },
       }
       return Response.json(currentOverview)
@@ -302,7 +409,7 @@ test('useStoreAdmin orchestrates repo management, tokens, IPA checks, tags, app 
 
   await store.loadStores()
   assert.equal(store.selectedSlug.value, 'hyperion-cs/appleseum-store')
-  assert.equal(store.apps.value.length, 1)
+  assert.equal(store.bundles.value.length, 1)
 
   await store.saveToken('github_pat_secret')
   assert.equal(store.tokenCheck.value?.canWrite, true)
@@ -314,26 +421,62 @@ test('useStoreAdmin orchestrates repo management, tokens, IPA checks, tags, app 
   await store.sync()
   assert.equal(store.overview.value?.syncedAt, '2026-12-04T10:00:00Z')
 
+  const uploadedIcon = await store.uploadIcon(new Blob(['png'], { type: 'image/png' }))
+  assert.equal(uploadedIcon?.icon, 'new-icon.png')
+
+  await store.saveCategory({
+    prevId: '',
+    id: 'finance',
+    name: 'Finance',
+    aliases: ['Banks'],
+  })
+  assert.equal(store.categories.value.length, 1)
+
+  await store.saveProduct({
+    id: '',
+    name: 'Example Product',
+    aliases: [],
+    icon: 'new-icon.png',
+    country: 'ru',
+    categories: ['finance'],
+    tags: [],
+    bundles: ['com.example.app'],
+  })
+  assert.equal(store.products.value.length, 1)
+  assert.equal(
+    store.bundlesByProductId.value.get('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')?.length,
+    1,
+  )
+
   await store.saveTag({
     id: '',
     name: 'Main Tag',
     color: 'purple',
     weight: 100,
     aliases: ['Example'],
-    apps: ['com.example.app'],
+    products: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+    bundles: ['com.example.app'],
   })
   assert.equal(store.tags.value.length, 1)
   assert.equal(store.tags.value[0]?.weight, 100)
-  assert.equal(store.appsByTagId.value.get('11111111-1111-4111-8111-111111111111')?.length, 1)
-  await store.updateApp('com.example.app', {
+  assert.equal(store.bundlesByTagId.value.get('11111111-1111-4111-8111-111111111111')?.length, 1)
+  assert.equal(store.productsByTagId.value.get('11111111-1111-4111-8111-111111111111')?.length, 1)
+  await store.updateBundle('com.example.app', {
+    productId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     name: 'Renamed Example',
+    country: 'ru',
+    categories: ['finance'],
     tags: ['11111111-1111-4111-8111-111111111111'],
     aliases: ['PrivateAlias'],
   })
-  assert.equal(store.apps.value[0]?.name, 'Renamed Example')
-  assert.deepEqual(store.apps.value[0]?.aliases, ['PrivateAlias'])
+  assert.equal(store.bundles.value[0]?.name, 'Renamed Example')
+  assert.deepEqual(store.bundles.value[0]?.aliases, ['PrivateAlias'])
   await store.deleteTag('11111111-1111-4111-8111-111111111111')
   assert.equal(store.tags.value.length, 0)
+  await store.deleteProduct('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+  assert.equal(store.products.value.length, 0)
+  await store.deleteCategory('finance')
+  assert.equal(store.categories.value.length, 0)
 
   await store.removeVersion('com.example.app', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
 
@@ -363,16 +506,24 @@ test('pushDraft streams server stages and multi-file byte progress over NDJSON',
     pendingUploads: 2,
     draftReleaseId: '2026-12-05-001',
     draftTag: '',
+    draftUrl: '',
     latestTag: '',
+    latestUrl: '',
     syncedAt: '2026-12-05T10:00:00Z',
     releaseNotes: '',
     diff: {
       added: [],
       removed: [],
+      categoriesAdded: [],
+      categoriesUpdated: [],
+      categoriesRemoved: [],
       tagsAdded: [],
       tagsUpdated: [],
       tagsRemoved: [],
-      appsUpdated: [],
+      productsAdded: [],
+      productsUpdated: [],
+      productsRemoved: [],
+      bundlesUpdated: [],
     },
     index: null,
     draftVersionPaths: [],
@@ -486,16 +637,24 @@ test('useStoreAddBatch checks multiple IPAs sequentially, detects batch duplicat
     pendingUploads: 0,
     draftReleaseId: '2026-12-05-001',
     draftTag: '',
+    draftUrl: '',
     latestTag: '',
+    latestUrl: '',
     syncedAt: '2026-12-05T10:00:00Z',
     releaseNotes: '',
     diff: {
       added: [],
       removed: [],
+      categoriesAdded: [],
+      categoriesUpdated: [],
+      categoriesRemoved: [],
       tagsAdded: [],
       tagsUpdated: [],
       tagsRemoved: [],
-      appsUpdated: [],
+      productsAdded: [],
+      productsUpdated: [],
+      productsRemoved: [],
+      bundlesUpdated: [],
     },
     index: null,
     draftVersionPaths: [],
@@ -619,16 +778,19 @@ test('useStoreAddBatch checks multiple IPAs sequentially, detects batch duplicat
   t.after(() => scope.stop())
   const tagIdExisting = '22222222-2222-4222-8222-222222222222'
   const tagIdSecond = '33333333-3333-4333-8333-333333333333'
-  const existingApps: App[] = [
+  const existingBundles: Bundle[] = [
     {
-      bundleId: 'com.example.alpha',
-      appId: 101,
+      id: 'com.example.alpha',
+      productId: '44444444-4444-4444-8444-444444444444',
+      appStoreId: 101,
       name: 'Alpha',
-      artistName: 'Maker',
-      artistId: 0,
-      icon: '',
-      tags: [tagIdExisting],
       aliases: [],
+      developerName: 'Maker',
+      developerId: 0,
+      icon: '',
+      country: 'ru',
+      categories: ['finance'],
+      tags: [tagIdExisting],
       versions: [],
     },
   ]
@@ -637,7 +799,7 @@ test('useStoreAddBatch checks multiple IPAs sequentially, detects batch duplicat
     useStoreAddBatch({
       owner: () => 'hyperion-cs',
       repo: () => 'appleseum-store',
-      apps: () => existingApps,
+      bundles: () => existingBundles,
       onOverview: (next) => overviews.push(next),
     }),
   )!
@@ -653,6 +815,9 @@ test('useStoreAddBatch checks multiple IPAs sequentially, detects batch duplicat
 
   assert.equal(batch.items.value.length, 4)
   assert.equal(batch.items.value[0]?.status, 'valid')
+  assert.equal(batch.items.value[0]?.productId, '44444444-4444-4444-8444-444444444444')
+  assert.equal(batch.items.value[0]?.country, 'ru')
+  assert.deepEqual(batch.items.value[0]?.categoryIds, ['finance'])
   assert.deepEqual(batch.items.value[0]?.tagIds, [tagIdExisting])
   assert.equal(batch.items.value[1]?.status, 'invalid')
   assert.equal(batch.items.value[1]?.batchDuplicateKind, 'cd_hash')
@@ -667,7 +832,13 @@ test('useStoreAddBatch checks multiple IPAs sequentially, detects batch duplicat
   assert.equal(batch.items.value[1]?.status, 'valid')
   assert.equal(batch.validCount.value, 3)
 
+  batch.setItemProduct(batch.items.value[0]!.key, '55555555-5555-4555-8555-555555555555')
+  batch.setItemCountry(batch.items.value[0]!.key, 'KZ')
+  batch.setItemCategories(batch.items.value[0]!.key, ['finance', 'bank'])
   batch.setItemTags(batch.items.value[0]!.key, [tagIdExisting, tagIdSecond])
+  assert.equal(batch.items.value[1]?.productId, '55555555-5555-4555-8555-555555555555')
+  assert.equal(batch.items.value[1]?.country, 'kz')
+  assert.deepEqual(batch.items.value[1]?.categoryIds, ['finance', 'bank'])
   assert.deepEqual(batch.items.value[1]?.tagIds, [tagIdExisting, tagIdSecond])
   batch.setItemTags(batch.items.value[2]!.key, [tagIdSecond])
 
@@ -680,6 +851,9 @@ test('useStoreAddBatch checks multiple IPAs sequentially, detects batch duplicat
   assert.equal(batch.items.value[2]?.status, 'add_failed')
   assert.equal(batch.items.value[2]?.errorCode, 'invalid_package')
 
+  assert.equal(addUrls[0]?.includes('productId=55555555-5555-4555-8555-555555555555'), true)
+  assert.equal(addUrls[0]?.includes('country=kz'), true)
+  assert.equal(addUrls[0]?.includes(`categoryIds=${encodeURIComponent('finance,bank')}`), true)
   assert.equal(
     addUrls[0]?.includes(`tagIds=${encodeURIComponent(`${tagIdExisting},${tagIdSecond}`)}`),
     true,
@@ -726,7 +900,7 @@ test('useStoreAddBatch keeps hadServerVersionDuplicate sticky across allowSameVe
     useStoreAddBatch({
       owner: () => 'hyperion-cs',
       repo: () => 'appleseum-store',
-      apps: () => [],
+      bundles: () => [],
       onOverview: () => {},
     }),
   )!
@@ -803,16 +977,24 @@ test('loadStores immediately attaches to an active background push without block
     pendingUploads: 2,
     draftReleaseId: '2026-12-08-001',
     draftTag: '2026-12-08-001',
+    draftUrl: '',
     latestTag: '',
+    latestUrl: '',
     syncedAt: '2026-12-08T10:00:00Z',
     releaseNotes: '',
     diff: {
       added: [],
       removed: [],
+      categoriesAdded: [],
+      categoriesUpdated: [],
+      categoriesRemoved: [],
       tagsAdded: [],
       tagsUpdated: [],
       tagsRemoved: [],
-      appsUpdated: [],
+      productsAdded: [],
+      productsUpdated: [],
+      productsRemoved: [],
+      bundlesUpdated: [],
     },
     index: null,
     draftVersionPaths: [],
@@ -957,16 +1139,24 @@ test('disposing useStoreAdmin scope aborts active push watch stream without sett
     pendingUploads: 1,
     draftReleaseId: '2026-12-08-001',
     draftTag: '',
+    draftUrl: '',
     latestTag: '',
+    latestUrl: '',
     syncedAt: '2026-12-08T10:00:00Z',
     releaseNotes: '',
     diff: {
       added: [],
       removed: [],
+      categoriesAdded: [],
+      categoriesUpdated: [],
+      categoriesRemoved: [],
       tagsAdded: [],
       tagsUpdated: [],
       tagsRemoved: [],
-      appsUpdated: [],
+      productsAdded: [],
+      productsUpdated: [],
+      productsRemoved: [],
+      bundlesUpdated: [],
     },
     index: null,
     draftVersionPaths: [],
@@ -1042,16 +1232,24 @@ test('watched push stream failure sets errorCode and refreshes overview without 
     pendingUploads: 2,
     draftReleaseId: '2026-12-08-001',
     draftTag: '2026-12-08-001',
+    draftUrl: '',
     latestTag: '',
+    latestUrl: '',
     syncedAt: '2026-12-08T10:00:00Z',
     releaseNotes: '',
     diff: {
       added: [],
       removed: [],
+      categoriesAdded: [],
+      categoriesUpdated: [],
+      categoriesRemoved: [],
       tagsAdded: [],
       tagsUpdated: [],
       tagsRemoved: [],
-      appsUpdated: [],
+      productsAdded: [],
+      productsUpdated: [],
+      productsRemoved: [],
+      bundlesUpdated: [],
     },
     index: null,
     draftVersionPaths: [],

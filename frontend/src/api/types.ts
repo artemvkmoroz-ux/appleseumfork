@@ -35,6 +35,7 @@ export type PackageSource = "appstore" | "store" | "import"
 export type StoreTokenSource = "none" | "db" | "env"
 export type StoreAddStage = "syncing" | "preparing" | "uploading" | "updating" | "done"
 export type TagColor = "blue" | "purple" | "green" | "amber" | "red" | "gray"
+export type LocalizedText = Record<string, string>
 export interface Error {
   code: string
 }
@@ -190,6 +191,9 @@ export interface Filter {
   query: string
   delisted: boolean
   mine: boolean
+  countries: string[]
+  categories: string[]
+  tags: string[]
 }
 export interface Selection {
   ids: string[]
@@ -214,6 +218,7 @@ export interface StoreSourceInfo {
   releaseId: string
   syncedAt: string
   syncing: boolean
+  draft: boolean
   error: string
   appCount: number
 }
@@ -221,20 +226,27 @@ export interface StoreListResult {
   stores: StoreSourceInfo[]
   defStore: string
 }
+export interface StoreCategory {
+  id: string
+  name: LocalizedText
+}
 export interface StoreTag {
   id: string
-  name: string
+  name: LocalizedText
   color: TagColor
   weight: number
 }
 export interface StoreCatalogItem {
   cursor: string
   id: string
+  productId: string
   bundleId: string
   appId: string
   name: string
   artistName: string
   icon: string
+  country: string
+  categories: StoreCategory[]
   tags: StoreTag[]
   version: string
   build: string
@@ -244,6 +256,19 @@ export interface StoreCatalogItem {
   versionCount: number
   inLibrary: boolean
 }
+export interface StoreFacets {
+  countries: string[]
+  hasNoCountry: boolean
+  categories: StoreCategory[]
+  tags: StoreTag[]
+}
+export interface StoreCatalogPage {
+  total: number
+  items: StoreCatalogItem[]
+  next: boolean
+  previous: boolean
+  facets: StoreFacets
+}
 export interface StoreRefreshRequest {
   storeId: string
 }
@@ -252,6 +277,13 @@ export interface StoreVersionsRequest {
   ids: string[]
 }
 export interface StoreVersionOption {
+  bundleId: string
+  bundleName: string
+  developerName: string
+  developerUrl: string
+  appId: string
+  icon: string
+  tags: StoreTag[]
   version: string
   build: string
   minimumOs: string
@@ -264,12 +296,16 @@ export interface StoreVersionOption {
   latest: boolean
 }
 export interface StoreAppVersions {
+  id: string
+  productId: string
   bundleId: string
   appId: string
   name: string
   artistName: string
   developerUrl: string
   icon: string
+  country: string
+  categories: StoreCategory[]
   tags: StoreTag[]
   aliases: string[]
   versions: StoreVersionOption[]
@@ -278,6 +314,7 @@ export interface StoreVersionsResult {
   apps: StoreAppVersions[]
 }
 export interface StoreDownloadVersion {
+  itemId: string
   bundleId: string
   cdHash: string
 }
@@ -289,6 +326,13 @@ export interface StoreDownloadRequest {
 export interface LibraryItem {
   cursor: string
   canManage: boolean
+  canRetry: boolean
+  source: PackageSource
+  sourceStore: string
+  bundle: string
+  productId: string
+  bundleName: string
+  tags: StoreTag[]
   icon: string
   status: DownloadStatus
   received: number
@@ -307,6 +351,11 @@ export interface LibraryItem {
 }
 export interface LibraryVersion {
   id: string
+  name: string
+  bundle: string
+  icon: string
+  source: PackageSource
+  sourceStore: string
   version: string
   minimumOs: string
   releasedAt: string
@@ -384,6 +433,13 @@ export interface PackageDetails {
   appId: string
   source: PackageSource
   sourceStore: string
+  productId: string
+  productName: string
+  productIcon: string
+  country: string
+  categories: StoreCategory[]
+  tags: StoreTag[]
+  bundleTags: StoreTag[]
   name: string
   bundle: string
   developer: string
@@ -405,6 +461,7 @@ export interface LibraryVersionsRequest {
 }
 export interface LibraryVersionGroup {
   id: string
+  productId: string
   name: string
   icon: string
   versions: LibraryVersion[]
@@ -462,6 +519,17 @@ export interface ExportRequest {
 export interface FileExport {
   url: string
 }
+export interface ShareItem {
+  id: string
+  name: string
+  icon: string
+  productId: string
+  bundleName: string
+  bundleIcon: string
+  version: string
+  minimumOs: string
+  releasedAt: string
+}
 export interface Share {
   cursor: string
   owner: string
@@ -472,6 +540,7 @@ export interface Share {
   id: string
   url: string
   count: number
+  items: ShareItem[]
 }
 export interface InstallationProgress {
   stage: InstallationStage
@@ -482,6 +551,8 @@ export interface SharePreflightItem {
   id: string
   name: string
   icon: string
+  productId: string
+  bundleName: string
   canManage: boolean
   fairPlay: PreflightFairPlay
   sinfUserHex: string
@@ -590,10 +661,16 @@ export interface VersionRef {
 export interface ReleaseDiff {
   added: VersionRef[]
   removed: VersionRef[]
+  categoriesAdded: string[]
+  categoriesUpdated: string[]
+  categoriesRemoved: string[]
   tagsAdded: string[]
   tagsUpdated: string[]
   tagsRemoved: string[]
-  appsUpdated: string[]
+  productsAdded: string[]
+  productsUpdated: string[]
+  productsRemoved: string[]
+  bundlesUpdated: string[]
 }
 export interface StoreMeta {
   id: string
@@ -602,17 +679,31 @@ export interface StoreMeta {
   homepage: string
   filesUrl: string
 }
+export interface Category {
+  id: string
+  name: LocalizedText
+  aliases: string[]
+}
+export interface Tag {
+  id: string
+  name: LocalizedText
+  aliases: string[]
+  color: TagColor
+  weight: number
+}
+export interface Product {
+  id: string
+  name: string
+  aliases: string[]
+  icon: string
+  country: string
+  categories: string[]
+  tags: string[]
+}
 export interface AssetFile {
   path: string
   size: number
   sha256: string
-}
-export interface Tag {
-  id: string
-  name: string
-  color: TagColor
-  weight: number
-  aliases: string[]
 }
 export interface Version {
   version: string
@@ -622,24 +713,29 @@ export interface Version {
   cdHash: string
   file: AssetFile
 }
-export interface App {
-  bundleId: string
-  appId: number
+export interface Bundle {
+  id: string
+  productId: string
+  appStoreId: number
   name: string
-  artistName: string
-  artistId: number
-  icon: string
-  tags: string[]
   aliases: string[]
+  developerName: string
+  developerId: number
+  icon: string
+  country: string
+  categories: string[]
+  tags: string[]
   versions: Version[]
 }
 export interface Index {
   version: number
   store: StoreMeta
   releaseId: string
-  icons: AssetFile | null
+  iconsSha256: string
+  categories: Category[]
   tags: Tag[]
-  apps: App[]
+  products: Product[]
+  bundles: Bundle[]
 }
 export interface StorePushStatus {
   stage: StoreAddStage
@@ -697,7 +793,10 @@ export interface StoreCheckResult {
   needsRepack: boolean
 }
 export interface StoreAddOptions {
+  productId: string
+  categoryIds: string[]
   tagIds: string[]
+  country: string
   allowSameVersion: boolean
 }
 export interface StoreAddEvent {
@@ -710,16 +809,41 @@ export interface StoreAddEvent {
   overview: StoreOverview | null
   error: string
 }
-export interface StoreTagSaveRequest {
+export interface StoreIconUploadResult {
+  icon: string
+}
+export interface StoreCategorySaveRequest {
+  prevId: string
+  id: string
+  name: LocalizedText
+  aliases: string[]
+  products: string[]
+  bundles: string[]
+}
+export interface StoreProductSaveRequest {
   id: string
   name: string
+  aliases: string[]
+  icon: string
+  country: string
+  categories: string[]
+  tags: string[]
+  bundles: string[]
+}
+export interface StoreTagSaveRequest {
+  id: string
+  name: LocalizedText
+  aliases: string[]
   color: TagColor
   weight: number
-  aliases: string[]
-  apps: string[]
+  products: string[]
+  bundles: string[]
 }
-export interface StoreAppUpdateRequest {
+export interface StoreBundleUpdateRequest {
+  productId: string
   name: string
+  country: string
+  categories: string[]
   tags: string[]
   aliases: string[]
 }
@@ -728,7 +852,6 @@ export interface StorePublishResult {
   url: string
 }
 export type CatalogPage = Page<CatalogItem>
-export type StoreCatalogPage = Page<StoreCatalogItem>
 export type LibraryPage = Page<LibraryItem>
 export type SharePage = Page<Share>
 export type DebugPage = Page<DebugEvent>
