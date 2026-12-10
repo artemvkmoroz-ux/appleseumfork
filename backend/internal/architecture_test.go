@@ -40,14 +40,15 @@ var dependencies = map[string][]string{
 	"session":      {"fault", "wire", "db", "account", "library", "catalog", "sharing", "rawlog"},
 	"storeadmin":   {"fault", "wire", "db", "account", "storeindex", "rawlog", "fsutil"},
 	"storeclient":  {"fault", "wire", "paging", "db", "library", "searchnorm", "storeindex", "rawlog", "fsutil"},
-	"api":          {"fault", "wire", "paging", "db", "account", "library", "sharing", "session", "debuglog", "artwork", "rawlog", "storeadmin", "storeclient"},
-	"app":          {"api", "session", "library", "db", "account", "debuglog", "product", "rawlog", "storeadmin", "storeclient"},
+	"updatecheck":  {"wire", "product"},
+	"api":          {"fault", "wire", "paging", "db", "account", "library", "sharing", "session", "debuglog", "artwork", "rawlog", "storeadmin", "storeclient", "updatecheck"},
+	"app":          {"api", "session", "library", "db", "account", "debuglog", "product", "rawlog", "storeadmin", "storeclient", "updatecheck"},
 }
 
 // Only these packages may use the database or serve HTTP.
 var (
 	sqlUsers  = []string{"db"}
-	httpUsers = []string{"api", "app", "debuglog", "rawlog", "session", "account", "storeadmin", "storeclient"}
+	httpUsers = []string{"api", "app", "debuglog", "rawlog", "session", "account", "storeadmin", "storeclient", "updatecheck"}
 )
 
 var sqlStatement = regexp.MustCompile(`(?i)^\s*(SELECT|INSERT|UPDATE|CREATE|DROP|PRAGMA)\s|^\s*DELETE\s+FROM\s`)

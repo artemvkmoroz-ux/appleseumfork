@@ -1,6 +1,6 @@
 import { defPageSize, defVersionPageSize } from './pagination.ts'
 import fixtures from '../assets/demo.json' with { type: 'json' }
-import { maxPageSize, maxSelectionSize, minSearchLength } from './types.ts'
+import { maxPageSize, maxSelectionSize, minSearchLength, productVersion } from './types.ts'
 import { matchesSearch, prepareSearchQuery, searchRelevanceRank } from './searchNorm.ts'
 import { base64Url, demoStorage, randomId } from '../platform/browser.ts'
 import deviceModels from '../../../applekit/assets/device-models.json' with { type: 'json' }
@@ -599,6 +599,14 @@ export function createDemo(now: () => number = Date.now) {
       case 'GET /state': {
         state.shareCount = shares.length
         return json(state)
+      }
+      case 'GET /update': {
+        return json({
+          available: false,
+          currentVersion: productVersion,
+          latestVersion: '',
+          publishedAt: '',
+        })
       }
       case 'GET /shares': {
         const items = matchingShares(params.get('q') ?? '')

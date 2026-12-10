@@ -115,6 +115,12 @@ export interface State {
   tables: Tables
   preferences: Preferences
 }
+export interface UpdateStatus {
+  available: boolean
+  currentVersion: string
+  latestVersion: string
+  publishedAt: string
+}
 export interface PreferencesInput {
   language: Language
   theme: Theme

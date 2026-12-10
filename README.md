@@ -194,10 +194,10 @@ Both files use the same `appleseum-data` volume. The container restarts with Doc
 `appleseum` container.
 
 ### <a name="3.4-updates"></a> [3.4.](#3.4-updates) Updating the utility
-- **Executable:** stop the utility and rerun the installer or manually replace the executable. The installer changes only that file, leaving your data untouched. Run the new version with the same data folder to keep your library and settings;
+- **Executable:** stop the utility and rerun the installer or manually replace the executable. The installer replaces only that file and does not delete your data folder. Run the new version with the same data folder to keep your library and settings;
 - **Docker:** update the image and recreate the container with the same volume and launch options. With Compose, repeat your previous launch command, adding `--pull always` to fetch the new image.
 
-Appleseum will update the storage format automatically by applying the appropriate [migrations](https://en.wikipedia.org/wiki/Schema_migration) if needed.
+When the new version starts, Appleseum will automatically update the storage format via [migrations](https://en.wikipedia.org/wiki/Schema_migration) if needed.
 Updating does not affect apps already installed on your iPhone/iPad.
 
 ## <a name="4-usage"></a> [4.](#4-usage) Using Appleseum after launch

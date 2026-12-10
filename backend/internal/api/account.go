@@ -14,6 +14,13 @@ func (a *Server) state(r *http.Request, v visit) (wire.State, error) {
 	return v.space.State(r.Context())
 }
 
+func (a *Server) updateStatus(r *http.Request, _ visit) (wire.UpdateStatus, error) {
+	if a.updates == nil {
+		return wire.UpdateStatus{}, nil
+	}
+	return a.updates.Check(r.Context()), nil
+}
+
 func (a *Server) savePreferences(r *http.Request, v visit, input wire.PreferencesInput) (wire.Preferences, error) {
 	return a.db.SavePreferences(r.Context(), v.space.Id, input)
 }

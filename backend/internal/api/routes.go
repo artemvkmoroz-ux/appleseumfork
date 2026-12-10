@@ -22,6 +22,8 @@ const (
 	administrator
 	// debugging: the journal, when the server runs with it.
 	debugging
+	// operator: anyone locally, or only the service account in public mode.
+	operator
 )
 
 const (
@@ -39,7 +41,7 @@ func (a access) allows(actor session.Actor) error {
 	switch {
 	case a == reader && !actor.Library(), a == owner && !actor.SignedIn:
 		return fault.SignInRequired
-	case a == hiddenReader && !actor.Library(), a == administrator && actor.Service:
+	case a == hiddenReader && !actor.Library(), a == administrator && actor.Service, a == operator && actor.Public && !actor.Service:
 		return fault.NotFound
 	}
 	return nil
@@ -60,6 +62,7 @@ func (a *Server) table() []route {
 	routes := []route{
 		{"GET /api/health", Read, anyone, noKey, out(http.StatusOK, a.health)},
 		{"GET /api/state", Read, anyone, noKey, out(http.StatusOK, a.state)},
+		{"GET /api/update", Read, operator, noKey, out(http.StatusOK, a.updateStatus)},
 		{"PUT /api/preferences", Action, anyone, noKey, in(http.StatusOK, a.savePreferences)},
 		{"PUT /api/table-settings/catalog", Action, anyone, noKey, in(http.StatusOK, a.saveCatalogView)},
 		{"PUT /api/table-settings/store", Action, anyone, noKey, in(http.StatusOK, a.saveStoreView)},

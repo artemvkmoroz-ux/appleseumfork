@@ -86,6 +86,9 @@ func newTestServer(cfg server.Config) (*server.App, error) {
 	if cfg.StoreSyncInterval == 0 && len(cfg.StoreSources) == 0 && cfg.StoreHttpClient == nil {
 		cfg.StoreSyncInterval = -1
 	}
+	if cfg.UpdateReleaseUrl == "" && cfg.UpdateHttpClient == nil {
+		cfg.UpdateDisabled = true
+	}
 	return server.New(cfg)
 }
 

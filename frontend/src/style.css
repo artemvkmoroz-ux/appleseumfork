@@ -184,12 +184,14 @@ button[aria-busy='true'] {
   border-color: transparent;
   background: transparent;
 }
-.primary {
+.primary,
+a.button.primary {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--on-primary);
 }
-.primary:not(:disabled):hover {
+.primary:not(:disabled):hover,
+a.button.primary:hover {
   background: var(--primary);
   filter: brightness(0.94);
 }

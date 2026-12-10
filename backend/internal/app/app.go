@@ -30,6 +30,7 @@ import (
 	"appleseum/backend/internal/session"
 	"appleseum/backend/internal/storeadmin"
 	"appleseum/backend/internal/storeclient"
+	"appleseum/backend/internal/updatecheck"
 )
 
 type Config struct {
@@ -61,6 +62,10 @@ type Config struct {
 	StoreSources         []storeclient.StoreConfig
 	StoreHttpClient      *http.Client
 	StoreSyncInterval    time.Duration
+	UpdateDisabled       bool
+	UpdateReleaseUrl     string
+	UpdateCurrentVersion string
+	UpdateHttpClient     *http.Client
 }
 
 // Validate rejects combinations of modes that cannot work together.
@@ -189,8 +194,14 @@ func New(cfg Config) (app *App, err error) {
 	if err != nil {
 		return nil, err
 	}
+	updates := updatecheck.New(updatecheck.Config{
+		Disabled:       cfg.UpdateDisabled,
+		ReleaseUrl:     cfg.UpdateReleaseUrl,
+		CurrentVersion: cfg.UpdateCurrentVersion,
+		HttpClient:     cfg.UpdateHttpClient,
+	})
 	a.api = api.New(api.Config{
-		Public: cfg.Public, Admin: cfg.Admin, StoreAdmin: cfg.StoreAdmin, StoreAdminService: a.storeAdmin, StoreClient: a.store, Web: cfg.Web, Lookup: cfg.ManifestLookup, Report: a.debug.SystemError,
+		Public: cfg.Public, Admin: cfg.Admin, StoreAdmin: cfg.StoreAdmin, StoreAdminService: a.storeAdmin, StoreClient: a.store, UpdateChecker: updates, Web: cfg.Web, Lookup: cfg.ManifestLookup, Report: a.debug.SystemError,
 		Install: hosting.Config{
 			Ish: cfg.Ish, Public: cfg.Public, LocalHosts: cfg.Hosts,
 			Resolver: cfg.Resolver, BonjourName: cfg.BonjourName, RemoteHost: cfg.RemoteHost,
