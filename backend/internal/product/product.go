@@ -2,10 +2,10 @@ package product
 
 const (
 	Name            = "appleseum"
-	DisplayName     = "Appleseum"
+	DisplayName     = "MorozStore"
 	Tagline         = "The apps you need are here"
 	TaglineRu       = "Нужные приложения здесь"
-	RepositoryUrl   = "https://github.com/hyperion-cs/appleseum"
+	RepositoryUrl   = "https://github.com/artemvkmoroz-ux/appleseumfork"
 	DefHttpPort     = "8080"
 	DefManifestPort = "8443"
 )
