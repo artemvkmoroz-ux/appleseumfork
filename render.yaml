@@ -1,9 +1,9 @@
+repo: artemvkmoroz-ux/appleseumfork
+
 services:
   - type: web
     name: morozstore
-    runtime: image
-    image:
-      url: https://github.com/artemvkmoroz-ux/appleseumfork
+    runtime: docker
     dockerCommand: --public
     plan: free
     envVars:
