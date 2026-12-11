@@ -42,3 +42,4 @@ COPY --from=build --chown=65532:65532 /out/data /data
 VOLUME ["/data"]
 EXPOSE 8080 8443
 ENTRYPOINT ["/app/appleseum", "--data", "/data"]
+CMD ["--public"]
