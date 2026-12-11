@@ -258,8 +258,8 @@ func TestProjectV1ProjectionAndV2ForwardCompat(t *testing.T) {
 	if _, err := ReadIndexZip(legacyZip); err == nil {
 		t.Fatalf("expected ReadIndexZip to reject legacy v1 archive")
 	}
-	if _, err := DecodeYaml(legacyYaml); err == nil {
-		t.Fatalf("expected DecodeYaml to reject legacy v1 YAML")
+	if _, err := DecodeYaml(legacyYaml); !errors.Is(err, ErrLegacyFormatVersion) {
+		t.Fatalf("expected ErrLegacyFormatVersion for legacy v1 YAML, got %v", err)
 	}
 
 	v2Yaml, err := EncodeYaml(idx)

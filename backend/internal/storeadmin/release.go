@@ -577,10 +577,12 @@ func (s *Service) downloadReleaseIndex(ctx context.Context, token string, asset 
 func (s *Service) ensureLatestIndex(ctx context.Context, lk *repoMutex, storeDb *db.StoreAdminDb, token string, st db.StoreAdminState, latestRel *githubRelease) (*storeindex.Index, []byte, error) {
 	if len(st.LatestIndexYaml) > 0 {
 		parsed, err := storeindex.DecodeYaml(st.LatestIndexYaml)
-		if err != nil {
+		if err == nil {
+			return &parsed, st.LatestIndexYaml, nil
+		}
+		if !errors.Is(err, storeindex.ErrLegacyFormatVersion) {
 			return nil, nil, err
 		}
-		return &parsed, st.LatestIndexYaml, nil
 	}
 	if latestRel == nil {
 		return nil, nil, nil

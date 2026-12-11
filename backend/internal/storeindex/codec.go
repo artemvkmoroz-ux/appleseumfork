@@ -141,16 +141,22 @@ func ValidCountryCode(code string) bool {
 }
 
 // DecodeYaml parses and validates a v2 store index YAML document.
-// Unknown optional fields are ignored for forward compatibility, while versions > FormatVersion return ErrUnsupportedVersion.
+// Unknown optional fields are ignored for forward compatibility, while versions > FormatVersion return ErrUnsupportedVersion
+// and versions < FormatVersion return ErrLegacyFormatVersion even when older schemas have incompatible field types.
 func DecodeYaml(raw []byte) (Index, error) {
+	var hdr struct {
+		Version *uint64 `yaml:"version"`
+	}
+	if err := yaml.Unmarshal(raw, &hdr); err == nil && hdr.Version != nil {
+		if *hdr.Version > FormatVersion {
+			return Index{}, fmt.Errorf("%w %d", ErrUnsupportedVersion, *hdr.Version)
+		}
+		if *hdr.Version < FormatVersion {
+			return Index{}, fmt.Errorf("%w %d", ErrLegacyFormatVersion, *hdr.Version)
+		}
+	}
 	var idx Index
 	if err := yaml.Unmarshal(raw, &idx); err != nil {
-		var hdr struct {
-			Version uint64 `yaml:"version"`
-		}
-		if hdrErr := yaml.Unmarshal(raw, &hdr); hdrErr == nil && hdr.Version > FormatVersion {
-			return Index{}, fmt.Errorf("%w %d", ErrUnsupportedVersion, hdr.Version)
-		}
 		return Index{}, fmt.Errorf("storeindex: decode yaml: %w", err)
 	}
 	if idx.Version > FormatVersion {

@@ -2117,3 +2117,91 @@ func TestPublishRetriesWhenDraftTagMatchesNextTagWithStaleIndexReleaseId(t *test
 		t.Fatalf("expected stamped index ReleaseId=2026-12-05-001 on retry, got %q", idx.ReleaseId)
 	}
 }
+
+func TestOverviewAndSnapshotIgnoreLegacyV1IndexWithTags(t *testing.T) {
+	ctx := context.Background()
+	prodId := storeindex.NewProductId()
+	v2Idx := storeindex.Index{
+		Version:   storeindex.FormatVersion,
+		Store:     storeindex.StoreMeta{Id: storeindex.DefStoreId, Name: storeindex.DefStoreName, FilesUrl: storeindex.DefStoreFilesUrl},
+		ReleaseId: "2026-12-07-001",
+		Products: []storeindex.Product{
+			{Id: prodId, Name: "Т-Банк"},
+		},
+		Bundles: []storeindex.Bundle{
+			{
+				Id:        "com.example.bank",
+				ProductId: prodId,
+				Name:      "Bank Clone",
+				Versions: []storeindex.Version{
+					{
+						Version:    "1.0",
+						Build:      "10",
+						ReleasedAt: "2026-12-07T10:00:00Z",
+						CdHash:     strings.Repeat("ab", 20),
+						File: storeindex.AssetFile{
+							Path:   "2026-12-07-001/com.example.bank-1.0-10-aaaaaaaa.ipa",
+							Size:   1_024,
+							Sha256: strings.Repeat("cd", 32),
+						},
+					},
+				},
+			},
+		},
+	}
+	_, legacyYaml, err := storeindex.BuildLegacyIndexZip(v2Idx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(legacyYaml, []byte("version: 1")) || !bytes.Contains(legacyYaml, []byte("tags:")) {
+		t.Fatalf("expected legacy v1 YAML with tags, got:\n%s", string(legacyYaml))
+	}
+
+	svc, err := New(Config{
+		DataDir:  t.TempDir(),
+		LocalKey: bytes.Repeat([]byte{0x47}, 32),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	storeDb, err := svc.openExistingDb("hyperion-cs", "appleseum-store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storeDb.SaveSyncState(ctx, 0, "", "", "2026-12-07-001", "", legacyYaml, nil, "2026-12-07T10:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+
+	ov, err := svc.Overview(ctx, "hyperion-cs", "appleseum-store")
+	if err != nil {
+		t.Fatalf("Overview failed on cached legacy v1 index: %v", err)
+	}
+	if ov.Index != nil {
+		t.Fatalf("expected nil Index for cached legacy v1 index, got %+v", ov.Index)
+	}
+	if ov.LatestTag != "2026-12-07-001" {
+		t.Fatalf("expected LatestTag=2026-12-07-001, got %q", ov.LatestTag)
+	}
+
+	snap, _, _, rev, err := svc.DefSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("DefSnapshot failed on cached legacy v1 index: %v", err)
+	}
+	if snap != nil || rev != "empty" {
+		t.Fatalf("expected nil snapshot and rev=empty, got snap=%+v rev=%q", snap, rev)
+	}
+
+	st, err := storeDb.LoadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	curIdx, err := svc.currentIndexOrEmpty(st, "hyperion-cs", "appleseum-store")
+	if err != nil {
+		t.Fatalf("currentIndexOrEmpty failed on cached legacy v1 index: %v", err)
+	}
+	if curIdx.Version != storeindex.FormatVersion || len(curIdx.Bundles) != 0 {
+		t.Fatalf("expected empty v2 index, got version=%d bundles=%d", curIdx.Version, len(curIdx.Bundles))
+	}
+}
