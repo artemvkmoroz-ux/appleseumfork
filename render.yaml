@@ -1,7 +1,9 @@
 services:
   - type: web
     name: morozstore
-    runtime: docker
+    runtime: image
+    image:
+      url: https://github.com/artemvkmoroz-ux/appleseumfork
     dockerCommand: --public
     plan: free
     envVars:
