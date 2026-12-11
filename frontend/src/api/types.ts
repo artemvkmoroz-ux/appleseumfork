@@ -1,8 +1,8 @@
-export const productName = "morozstore"
-export const productDisplayName = "MorozStore"
-export const productTagline = "Все нужные приложения здесь"
-export const productTaglineRu = "Все нужные приложения здесь"
-export const repositoryUrl = "https://github.com/artemvkmoroz-ux/appleseumfork"
+export const productName = "appleseum"
+export const productDisplayName = "Appleseum"
+export const productTagline = "The apps you need are here"
+export const productTaglineRu = "Нужные приложения здесь"
+export const repositoryUrl = "https://github.com/hyperion-cs/appleseum"
 export const maxSelectionSize = 512
 export const maxPageSize = 128
 export const minSearchLength = 2
