@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: morozstore
+    runtime: docker
+    dockerCommand: --public
+    plan: free
+    envVars:
+      - key: PORT
+        value: "8080"
+    healthCheckPath: "/"
