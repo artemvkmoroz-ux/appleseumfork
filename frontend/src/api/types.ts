@@ -1,5 +1,5 @@
 export const productName = "appleseum"
-export const defHttpPort = 8_080
+export const defHttpPort = 8080
 export const productDisplayName = "MorozStore"
 export const productTagline = "The apps you need are here"
 export const productTaglineRu = "Нужные приложения здесь"
