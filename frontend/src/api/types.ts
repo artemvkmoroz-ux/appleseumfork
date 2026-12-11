@@ -1,10 +1,10 @@
 export const productName = "appleseum"
 export const defHttpPort = 8_080
-export const productDisplayName = "Appleseum"
+export const productDisplayName = "MorozStore"
 export const productTagline = "The apps you need are here"
 export const productTaglineRu = "Нужные приложения здесь"
 export const productVersion = "0.0.0"
-export const repositoryUrl = "https://github.com/hyperion-cs/appleseum"
+export const repositoryUrl = "https://github.com/artemvkmoroz-ux/appleseumfork"
 export const maxSelectionSize = 512
 export const maxPageSize = 128
 export const minSearchLength = 2
